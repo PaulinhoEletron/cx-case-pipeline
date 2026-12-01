@@ -1,0 +1,239 @@
+// Package casestest holds the Repository contract test suite shared by every
+// cases.Repository implementation.
+package casestest
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/cases"
+)
+
+// base is close to now so TTL sweeps (DynamoDB Local honours them) never
+// delete test items mid-test.
+var base = time.Now().UTC().Truncate(time.Millisecond)
+
+func newCase(t *testing.T) cases.Case {
+	t.Helper()
+	c, err := cases.New(cases.NewInput{
+		Source: cases.SourceWebhook, Subject: "Late delivery", Body: "Where is my parcel?",
+		CustomerEmail: "c@example.com", ExternalRef: "ext-1",
+	}, func() time.Time { return base }, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func entry(t *testing.T, caseID string, at time.Time, kind string) cases.HistoryEntry {
+	t.Helper()
+	id, err := cases.NewID(at, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cases.HistoryEntry{CaseID: caseID, ID: id, At: at, Kind: kind, Actor: cases.ActorSystem, Data: map[string]string{"k": "v"}}
+}
+
+// RunRepositoryTests runs the contract against repositories from newRepo.
+// Each subtest gets a fresh repository.
+func RunRepositoryTests(t *testing.T, newRepo func(t *testing.T) cases.Repository) {
+	ctx := context.Background()
+	run := func(name string, f func(t *testing.T, r cases.Repository)) {
+		t.Run(name, func(t *testing.T) { f(t, newRepo(t)) })
+	}
+
+	run("create and get", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		if err := r.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.Get(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ID != c.ID || got.Subject != c.Subject || got.Body != c.Body || got.Source != c.Source ||
+			got.CustomerEmail != c.CustomerEmail || got.ExternalRef != c.ExternalRef ||
+			got.Status != cases.StatusReceived || got.Version != 1 || got.Category != "" ||
+			!got.CreatedAt.Equal(c.CreatedAt) || !got.UpdatedAt.Equal(c.UpdatedAt) {
+			t.Fatalf("got %+v, want %+v", got, c)
+		}
+	})
+
+	run("expires_at is created_at plus 24h", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		if err := r.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := r.Get(ctx, c.ID)
+		if !got.ExpiresAt.Equal(got.CreatedAt.Add(24 * time.Hour)) {
+			t.Fatalf("expires %v, created %v", got.ExpiresAt, got.CreatedAt)
+		}
+	})
+
+	run("create duplicate", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		if err := r.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Create(ctx, c); !errors.Is(err, cases.ErrAlreadyExists) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	run("create invalid", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		c.Subject = ""
+		if err := r.Create(ctx, c); err == nil {
+			t.Fatal("want validation error")
+		}
+	})
+
+	run("get missing", func(t *testing.T, r cases.Repository) {
+		id, _ := cases.NewID(base, rand.Reader)
+		if _, err := r.Get(ctx, id); !errors.Is(err, cases.ErrNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	run("update status", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		_ = r.Create(ctx, c)
+		at := base.Add(time.Minute)
+		got, err := r.UpdateStatus(ctx, c.ID, 1, cases.StatusClassified, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != cases.StatusClassified || got.Version != 2 || !got.UpdatedAt.Equal(at) || !got.CreatedAt.Equal(c.CreatedAt) {
+			t.Fatalf("got %+v", got)
+		}
+		again, _ := r.Get(ctx, c.ID)
+		if again.Status != cases.StatusClassified || again.Version != 2 {
+			t.Fatalf("stored %+v", again)
+		}
+	})
+
+	run("update stale version", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		_ = r.Create(ctx, c)
+		if _, err := r.UpdateStatus(ctx, c.ID, 1, cases.StatusClassified, base); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.UpdateStatus(ctx, c.ID, 1, cases.StatusRouted, base); !errors.Is(err, cases.ErrConflict) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	run("update invalid transition", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		_ = r.Create(ctx, c)
+		if _, err := r.UpdateStatus(ctx, c.ID, 1, cases.StatusResolved, base); !errors.Is(err, cases.ErrInvalidTransition) {
+			t.Fatalf("err = %v", err)
+		}
+		got, _ := r.Get(ctx, c.ID)
+		if got.Status != cases.StatusReceived || got.Version != 1 {
+			t.Fatalf("case changed: %+v", got)
+		}
+	})
+
+	run("update missing", func(t *testing.T, r cases.Repository) {
+		id, _ := cases.NewID(base, rand.Reader)
+		if _, err := r.UpdateStatus(ctx, id, 1, cases.StatusClassified, base); !errors.Is(err, cases.ErrNotFound) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	run("full lifecycle", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		_ = r.Create(ctx, c)
+		v := 1
+		for _, to := range []cases.Status{cases.StatusClassified, cases.StatusRouted, cases.StatusResolved} {
+			got, err := r.UpdateStatus(ctx, c.ID, v, to, base)
+			if err != nil {
+				t.Fatalf("to %s: %v", to, err)
+			}
+			v = got.Version
+		}
+		if _, err := r.UpdateStatus(ctx, c.ID, v, cases.StatusHumanQueue, base); !errors.Is(err, cases.ErrInvalidTransition) {
+			t.Fatalf("leaving resolved: err = %v", err)
+		}
+	})
+
+	run("history append order duplicate", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		_ = r.Create(ctx, c)
+		kinds := []string{cases.KindReceived, cases.KindClassified, cases.KindRuleApplied}
+		var want []cases.HistoryEntry
+		for i, k := range kinds {
+			want = append(want, entry(t, c.ID, base.Add(time.Duration(i)*time.Second), k))
+		}
+		// append out of order: listing must still be oldest first
+		for _, i := range []int{2, 0, 1} {
+			if err := r.AppendHistory(ctx, want[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.AppendHistory(ctx, want[0]); !errors.Is(err, cases.ErrAlreadyExists) {
+			t.Fatalf("duplicate err = %v", err)
+		}
+		got, err := r.ListHistory(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %d entries", len(got))
+		}
+		for i := range want {
+			if got[i].ID != want[i].ID || got[i].Kind != want[i].Kind || got[i].Actor != want[i].Actor ||
+				!got[i].At.Equal(want[i].At) || got[i].Data["k"] != "v" {
+				t.Fatalf("entry %d = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+
+	run("history is per case and empty when none", func(t *testing.T, r cases.Repository) {
+		a, b := newCase(t), newCase(t)
+		_ = r.Create(ctx, a)
+		_ = r.Create(ctx, b)
+		_ = r.AppendHistory(ctx, entry(t, a.ID, base, cases.KindReceived))
+		got, err := r.ListHistory(ctx, b.ID)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("got %v, %v", got, err)
+		}
+		if got, _ := r.ListHistory(ctx, a.ID); len(got) != 1 {
+			t.Fatalf("a has %d entries", len(got))
+		}
+	})
+
+	run("history many entries", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		_ = r.Create(ctx, c)
+		const n = 30
+		for i := 0; i < n; i++ {
+			e := entry(t, c.ID, base.Add(time.Duration(i)*time.Millisecond), cases.KindStatusChanged)
+			if err := r.AppendHistory(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := r.ListHistory(ctx, c.ID)
+		if err != nil || len(got) != n {
+			t.Fatalf("got %d, %v", len(got), err)
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i-1].ID >= got[i].ID {
+				t.Fatal("not ordered")
+			}
+		}
+	})
+
+	run("history invalid entry", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		e := entry(t, c.ID, base, cases.KindReceived)
+		e.Actor = "nobody"
+		if err := r.AppendHistory(ctx, e); err == nil {
+			t.Fatal("want validation error")
+		}
+	})
+}

@@ -1,0 +1,61 @@
+package cases
+
+import (
+	"fmt"
+	"io"
+	"time"
+)
+
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// IDLen is the length of every ID.
+const IDLen = 26
+
+// NewID returns a 26-character, lexicographically time-sortable ID: a 48-bit
+// millisecond timestamp followed by 80 random bits, Crockford base32 encoded.
+// rnd must be a cryptographic source (crypto/rand.Reader) in production.
+func NewID(t time.Time, rnd io.Reader) (string, error) {
+	var b [16]byte
+	ms := uint64(t.UnixMilli()) //nolint:gosec // times before 1970 are not used
+	for i := 0; i < 6; i++ {
+		b[i] = byte((ms >> (8 * (5 - i))) & 0xff)
+	}
+	if _, err := io.ReadFull(rnd, b[6:]); err != nil {
+		return "", fmt.Errorf("read random bytes: %w", err)
+	}
+	// 128 bits are encoded as 130 bits (two leading zero bits) = 26 symbols.
+	out := make([]byte, IDLen)
+	for i := range out {
+		var v byte
+		for k := 0; k < 5; k++ {
+			bit := 5*i + k - 2 // index into the 128-bit value
+			v <<= 1
+			if bit >= 0 && b[bit/8]&(0x80>>(bit%8)) != 0 {
+				v |= 1
+			}
+		}
+		out[i] = crockford[v]
+	}
+	return string(out), nil
+}
+
+func validID(id string) bool {
+	if len(id) != IDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if !containsByte(crockford, id[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsByte(s string, c byte) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == c {
+			return true
+		}
+	}
+	return false
+}
