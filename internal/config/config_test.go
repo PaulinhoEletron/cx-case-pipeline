@@ -13,18 +13,19 @@ func TestLoad(t *testing.T) {
 		want    Config
 		wantErr bool
 	}{
-		{name: "defaults", env: nil, want: Config{HTTPAddr: ":8080", Region: "us-east-1", SQSQueueName: "cases"}},
+		{name: "defaults", env: nil, want: Config{HTTPAddr: ":8080", Region: "us-east-1", SQSQueueName: "cases", CasesTable: "cx-cases"}},
 		{
 			name: "overrides",
 			env: map[string]string{
 				"HTTP_ADDR": "127.0.0.1:9000", "AWS_REGION": "eu-west-1",
-				"DYNAMODB_ENDPOINT": "http://localhost:8000", "SQS_ENDPOINT": "http://localhost:9324", "SQS_QUEUE_NAME": "q",
+				"DYNAMODB_ENDPOINT": "http://localhost:8000", "SQS_ENDPOINT": "http://localhost:9324", "SQS_QUEUE_NAME": "q", "CASES_TABLE": "t-cases",
 			},
-			want: Config{HTTPAddr: "127.0.0.1:9000", Region: "eu-west-1", DynamoDBEndpoint: "http://localhost:8000", SQSEndpoint: "http://localhost:9324", SQSQueueName: "q"},
+			want: Config{HTTPAddr: "127.0.0.1:9000", Region: "eu-west-1", DynamoDBEndpoint: "http://localhost:8000", SQSEndpoint: "http://localhost:9324", SQSQueueName: "q", CasesTable: "t-cases"},
 		},
 		{name: "bad addr", env: map[string]string{"HTTP_ADDR": "8080"}, wantErr: true},
 		{name: "bad region", env: map[string]string{"AWS_REGION": "nowhere"}, wantErr: true},
 		{name: "bad endpoint", env: map[string]string{"SQS_ENDPOINT": "localhost:9324"}, wantErr: true},
+		{name: "bad table", env: map[string]string{"CASES_TABLE": "a b"}, wantErr: true},
 		{name: "bad queue", env: map[string]string{"SQS_QUEUE_NAME": "a b"}, wantErr: true},
 	}
 	for _, tt := range tests {

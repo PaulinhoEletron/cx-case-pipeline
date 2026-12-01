@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+var tableNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,255}$`)
 
 // Config holds the runtime settings of the API.
 type Config struct {
@@ -16,6 +19,7 @@ type Config struct {
 	DynamoDBEndpoint string // empty means the real AWS endpoint
 	SQSEndpoint      string // empty means the real AWS endpoint
 	SQSQueueName     string
+	CasesTable       string
 }
 
 // Load reads the configuration using getenv (usually os.Getenv), applies
@@ -33,6 +37,7 @@ func Load(getenv func(string) string) (Config, error) {
 		DynamoDBEndpoint: get("DYNAMODB_ENDPOINT", ""),
 		SQSEndpoint:      get("SQS_ENDPOINT", ""),
 		SQSQueueName:     get("SQS_QUEUE_NAME", "cases"),
+		CasesTable:       get("CASES_TABLE", "cx-cases"),
 	}
 	return c, c.validate()
 }
@@ -56,6 +61,9 @@ func (c Config) validate() error {
 	}
 	if strings.ContainsAny(c.SQSQueueName, " /") {
 		errs = append(errs, fmt.Errorf("SQS_QUEUE_NAME %q is invalid", c.SQSQueueName))
+	}
+	if !tableNameRe.MatchString(c.CasesTable) {
+		errs = append(errs, fmt.Errorf("CASES_TABLE %q is invalid", c.CasesTable))
 	}
 	return errors.Join(errs...)
 }

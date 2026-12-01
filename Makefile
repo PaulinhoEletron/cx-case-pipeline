@@ -30,7 +30,7 @@ test-integration: ## Integration tests against the compose stack
 dev: ## Start the compose stack and run the API locally
 	docker compose up -d --wait
 	@envfile=.env; [ -f $$envfile ] || envfile=.env.example; \
-	set -a; . ./$$envfile; set +a; go run ./cmd/api
+	set -a; . ./$$envfile; set +a; go run ./cmd/localsetup && go run ./cmd/api
 
 down: ## Stop the compose stack and remove volumes
 	docker compose down -v
