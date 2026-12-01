@@ -1,4 +1,4 @@
-// Command api runs the HTTP API as a local server.
+// Command api runs the HTTP API as a Lambda (API Gateway HTTP API) or as a local server.
 package main
 
 import (
@@ -11,9 +11,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aws/aws-lambda-go/lambda"
+
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/awsx"
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/config"
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/httpapi"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/lambdahttp"
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/version"
 )
 
@@ -46,6 +49,12 @@ func run(logger *slog.Logger) error {
 		},
 		Logger: logger,
 	})
+
+	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
+		logger.Info("starting lambda", "version", version.Version)
+		lambda.StartWithOptions(lambdahttp.Handler(handler), lambda.WithContext(ctx))
+		return nil
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

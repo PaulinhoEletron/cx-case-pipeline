@@ -1,7 +1,11 @@
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+FUNCS := api worker
+VERSION_PKG := github.com/PaulinhoEletron/cx-case-pipeline/internal/version.Version
+
 GOBIN := $(shell go env GOPATH)/bin
 export PATH := $(PATH):$(GOBIN)
 
-.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down
+.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -31,8 +35,18 @@ dev: ## Start the compose stack and run the API locally
 down: ## Stop the compose stack and remove volumes
 	docker compose down -v
 
-build: ## Build all packages
+build: ## Build all packages and the Lambda zips (linux/arm64, provided.al2023)
 	go build ./...
+	@for fn in $(FUNCS); do \
+		echo "building $$fn"; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X $(VERSION_PKG)=$(VERSION)" \
+			-tags lambda.norpc -o dist/$$fn/bootstrap ./cmd/$$fn || exit 1; \
+		rm -f dist/$$fn.zip; \
+		(cd dist/$$fn && zip -q -X ../$$fn.zip bootstrap) || exit 1; \
+	done
+
+clean: ## Remove build output
+	rm -rf dist coverage.out
 
 vuln: ## Scan dependencies and stdlib for known vulnerabilities
 	govulncheck ./...

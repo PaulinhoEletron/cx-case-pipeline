@@ -19,3 +19,13 @@ make down                          # stop and remove the stack
 ```
 
 Settings come from `.env` (copy `.env.example`); without it, `.env.example` is used.
+
+## Build
+
+```sh
+make build    # go build ./..., then dist/api.zip and dist/worker.zip (linux/arm64, provided.al2023)
+make clean    # remove dist/
+docker build -t cx-case-pipeline-api .   # optional: run the API locally in a container
+```
+
+`cmd/api` serves API Gateway HTTP API (payload v2) events when `AWS_LAMBDA_RUNTIME_API` is set and runs a plain HTTP server otherwise.
