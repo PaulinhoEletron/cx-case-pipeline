@@ -12,3 +12,4 @@ dist/
 # local copies of shared docs/briefs (project SECURITY.md added in milestone 9)
 SECURITY.md
 *.txt
+coverage.out
