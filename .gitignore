@@ -1,0 +1,14 @@
+CLAUDE.md
+AGENTS.md
+GUIDELINES.md
+PLAN.md
+reviews/
+.env
+dist/
+.terraform/
+*.tfstate*
+*.tfplan
+
+# local copies of shared docs/briefs (project SECURITY.md added in milestone 9)
+SECURITY.md
+*.txt
