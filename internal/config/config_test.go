@@ -1,0 +1,41 @@
+package config
+
+import "testing"
+
+func env(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func TestLoad(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		want    Config
+		wantErr bool
+	}{
+		{name: "defaults", env: nil, want: Config{HTTPAddr: ":8080", Region: "us-east-1", SQSQueueName: "cases"}},
+		{
+			name: "overrides",
+			env: map[string]string{
+				"HTTP_ADDR": "127.0.0.1:9000", "AWS_REGION": "eu-west-1",
+				"DYNAMODB_ENDPOINT": "http://localhost:8000", "SQS_ENDPOINT": "http://localhost:9324", "SQS_QUEUE_NAME": "q",
+			},
+			want: Config{HTTPAddr: "127.0.0.1:9000", Region: "eu-west-1", DynamoDBEndpoint: "http://localhost:8000", SQSEndpoint: "http://localhost:9324", SQSQueueName: "q"},
+		},
+		{name: "bad addr", env: map[string]string{"HTTP_ADDR": "8080"}, wantErr: true},
+		{name: "bad region", env: map[string]string{"AWS_REGION": "nowhere"}, wantErr: true},
+		{name: "bad endpoint", env: map[string]string{"SQS_ENDPOINT": "localhost:9324"}, wantErr: true},
+		{name: "bad queue", env: map[string]string{"SQS_QUEUE_NAME": "a b"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Load(env(tt.env))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Fatalf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}

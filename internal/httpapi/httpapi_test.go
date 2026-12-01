@@ -1,0 +1,128 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fakeChecker struct {
+	name string
+	fn   func(ctx context.Context) error
+}
+
+func (f fakeChecker) Name() string                    { return f.name }
+func (f fakeChecker) Check(ctx context.Context) error { return f.fn(ctx) }
+
+func ok(context.Context) error { return nil }
+
+func newHandler(cs ...Checker) http.Handler {
+	return New(Options{
+		Version:      "test",
+		Checkers:     cs,
+		CheckTimeout: 100 * time.Millisecond,
+		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	})
+}
+
+func TestHealthz(t *testing.T) {
+	rec := httptest.NewRecorder()
+	newHandler(fakeChecker{"dynamodb", func(context.Context) error { t.Fatal("healthz must not call deps"); return nil }}).
+		ServeHTTP(rec, newReq(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["status"] != "ok" || body["version"] != "test" {
+		t.Fatalf("body = %v", body)
+	}
+}
+
+func TestReadyz(t *testing.T) {
+	tests := []struct {
+		name     string
+		checkers []Checker
+		wantCode int
+		want     map[string]string
+		maxDur   time.Duration
+	}{
+		{
+			name:     "all ok",
+			checkers: []Checker{fakeChecker{"a", ok}, fakeChecker{"b", ok}},
+			wantCode: http.StatusOK,
+			want:     map[string]string{"a": "ok", "b": "ok"},
+		},
+		{
+			name:     "no checkers",
+			wantCode: http.StatusOK,
+			want:     map[string]string{},
+		},
+		{
+			name: "one failing, error text not leaked",
+			checkers: []Checker{fakeChecker{"a", ok},
+				fakeChecker{"b", func(context.Context) error { return errors.New("secret internal detail") }}},
+			wantCode: http.StatusServiceUnavailable,
+			want:     map[string]string{"a": "ok", "b": "unavailable"},
+		},
+		{
+			name: "one timing out",
+			checkers: []Checker{fakeChecker{"a", ok},
+				fakeChecker{"slow", func(context.Context) error { time.Sleep(2 * time.Second); return nil }}},
+			wantCode: http.StatusServiceUnavailable,
+			want:     map[string]string{"a": "ok", "slow": "unavailable"},
+			maxDur:   time.Second,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			start := time.Now()
+			newHandler(tt.checkers...).ServeHTTP(rec, newReq(http.MethodGet, "/readyz", nil))
+			if tt.maxDur > 0 && time.Since(start) > tt.maxDur {
+				t.Fatalf("took %v, want < %v", time.Since(start), tt.maxDur)
+			}
+			if rec.Code != tt.wantCode {
+				t.Fatalf("code = %d, want %d", rec.Code, tt.wantCode)
+			}
+			if strings.Contains(rec.Body.String(), "secret internal detail") {
+				t.Fatal("raw error leaked to client")
+			}
+			var body struct {
+				Checks map[string]string `json:"checks"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Checks) != len(tt.want) {
+				t.Fatalf("checks = %v, want %v", body.Checks, tt.want)
+			}
+			for k, v := range tt.want {
+				if body.Checks[k] != v {
+					t.Fatalf("checks[%s] = %q, want %q", k, body.Checks[k], v)
+				}
+			}
+		})
+	}
+}
+
+func TestMethodNotAllowed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	newHandler().ServeHTTP(rec, newReq(http.MethodPost, "/healthz", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("code = %d", rec.Code)
+	}
+}
+
+func newReq(method, target string, _ io.Reader) *http.Request {
+	return httptest.NewRequestWithContext(context.Background(), method, target, nil)
+}

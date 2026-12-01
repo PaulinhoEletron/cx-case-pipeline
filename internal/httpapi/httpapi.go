@@ -1,0 +1,108 @@
+// Package httpapi builds the HTTP handler of the API.
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// Checker probes one dependency.
+type Checker interface {
+	Name() string
+	Check(ctx context.Context) error
+}
+
+// Options configure the handler.
+type Options struct {
+	Version      string
+	Checkers     []Checker
+	CheckTimeout time.Duration // per-checker timeout, default 2s
+	Logger       *slog.Logger
+}
+
+type api struct {
+	opts Options
+}
+
+// New returns the API handler.
+func New(opts Options) http.Handler {
+	if opts.CheckTimeout <= 0 {
+		opts.CheckTimeout = 2 * time.Second
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	a := &api{opts: opts}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", a.healthz)
+	mux.HandleFunc("GET /readyz", a.readyz)
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (a *api) healthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": a.opts.Version})
+}
+
+func (a *api) readyz(w http.ResponseWriter, r *http.Request) {
+	results := a.runChecks(r.Context())
+
+	ready := true
+	for _, status := range results {
+		if status != "ok" {
+			ready = false
+		}
+	}
+	if ready {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "checks": results})
+		return
+	}
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unavailable", "checks": results})
+}
+
+// runCheck runs c and returns early when ctx expires, even if the checker
+// ignores its context.
+func runCheck(ctx context.Context, c Checker) error {
+	done := make(chan error, 1)
+	go func() { done <- c.Check(ctx) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// runChecks runs all checkers concurrently and returns name -> "ok"|"unavailable".
+func (a *api) runChecks(parent context.Context) map[string]string {
+	results := make(map[string]string, len(a.opts.Checkers))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, c := range a.opts.Checkers {
+		wg.Add(1)
+		go func(ctx context.Context) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(ctx, a.opts.CheckTimeout)
+			defer cancel()
+			status := "ok"
+			if err := runCheck(ctx, c); err != nil {
+				status = "unavailable"
+				a.opts.Logger.Error("readiness check failed", "check", c.Name(), "error", err.Error())
+			}
+			mu.Lock()
+			results[c.Name()] = status
+			mu.Unlock()
+		}(parent)
+	}
+	wg.Wait()
+	return results
+}
