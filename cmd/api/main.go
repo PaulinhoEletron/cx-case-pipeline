@@ -1,0 +1,76 @@
+// Command api runs the HTTP API as a local server.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/awsx"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/config"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/httpapi"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/version"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+	if err := run(logger); err != nil {
+		logger.Error("fatal", "error", err.Error())
+		os.Exit(1)
+	}
+}
+
+func run(logger *slog.Logger) error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	clients, err := awsx.NewClients(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	handler := httpapi.New(httpapi.Options{
+		Version: version.Version,
+		Checkers: []httpapi.Checker{
+			awsx.DynamoDBChecker{Client: clients.DynamoDB},
+			awsx.SQSChecker{Client: clients.SQS, QueueName: cfg.SQSQueueName},
+		},
+		Logger: logger,
+	})
+
+	srv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("listening", "addr", cfg.HTTPAddr, "version", version.Version)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+	}
+	logger.Info("shutting down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
