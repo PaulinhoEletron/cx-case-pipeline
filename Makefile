@@ -5,7 +5,7 @@ VERSION_PKG := github.com/PaulinhoEletron/cx-case-pipeline/internal/version.Vers
 GOBIN := $(shell go env GOPATH)/bin
 export PATH := $(PATH):$(GOBIN)
 
-.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean
+.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -34,6 +34,10 @@ dev: ## Start the compose stack and run the API locally
 
 down: ## Stop the compose stack and remove volumes
 	docker compose down -v
+
+webhook-sample: ## Send a signed sample webhook to the local API (needs `make dev` running)
+	@envfile=.env; [ -f $$envfile ] || envfile=.env.example; \
+	set -a; . ./$$envfile; set +a; go run ./cmd/webhooksign $(REF)
 
 build: ## Build all packages and the Lambda zips (linux/arm64, provided.al2023)
 	go build ./...

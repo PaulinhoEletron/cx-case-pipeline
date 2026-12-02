@@ -1,6 +1,7 @@
 package cases
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"time"
@@ -23,6 +24,20 @@ func NewID(t time.Time, rnd io.Reader) (string, error) {
 	if _, err := io.ReadFull(rnd, b[6:]); err != nil {
 		return "", fmt.Errorf("read random bytes: %w", err)
 	}
+	return encode(b), nil
+}
+
+// DeterministicID derives a stable ID from a source and an upstream
+// reference, so the same webhook always maps to the same case. The hash
+// input is length-prefixed to avoid ambiguity between the two parts.
+func DeterministicID(source Source, ref string) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", len(source), source, ref)))
+	var b [16]byte
+	copy(b[:], h[:16])
+	return encode(b)
+}
+
+func encode(b [16]byte) string {
 	// 128 bits are encoded as 130 bits (two leading zero bits) = 26 symbols.
 	out := make([]byte, IDLen)
 	for i := range out {
@@ -36,7 +51,7 @@ func NewID(t time.Time, rnd io.Reader) (string, error) {
 		}
 		out[i] = crockford[v]
 	}
-	return string(out), nil
+	return string(out)
 }
 
 func validID(id string) bool {
