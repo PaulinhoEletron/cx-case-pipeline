@@ -55,6 +55,7 @@ type Case struct {
 
 // NewInput holds the caller-supplied fields of a new case.
 type NewInput struct {
+	ID            string // optional; random time-sortable ID when empty
 	Source        Source
 	Subject       string
 	Body          string
@@ -69,9 +70,12 @@ type Clock func() time.Time
 // injected for tests (use time.Now and crypto/rand.Reader in production).
 func New(in NewInput, now Clock, rnd io.Reader) (Case, error) {
 	t := now().UTC().Truncate(time.Millisecond)
-	id, err := NewID(t, rnd)
-	if err != nil {
-		return Case{}, err
+	id := in.ID
+	if id == "" {
+		var err error
+		if id, err = NewID(t, rnd); err != nil {
+			return Case{}, err
+		}
 	}
 	c := Case{
 		ID:            id,

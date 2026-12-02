@@ -173,3 +173,16 @@ func TestSentinelsDistinct(t *testing.T) {
 		}
 	}
 }
+
+func TestDeterministicID(t *testing.T) {
+	a := DeterministicID(SourceWebhook, "T-1")
+	if !validID(a) {
+		t.Fatalf("invalid id %q", a)
+	}
+	if a != DeterministicID(SourceWebhook, "T-1") {
+		t.Fatal("not stable")
+	}
+	if a == DeterministicID(SourceWebhook, "T-2") || a == DeterministicID(SourceEvent, "T-1") {
+		t.Fatal("collision across inputs")
+	}
+}

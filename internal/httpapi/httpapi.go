@@ -22,6 +22,8 @@ type Options struct {
 	Checkers     []Checker
 	CheckTimeout time.Duration // per-checker timeout, default 2s
 	Logger       *slog.Logger
+	// Webhook, when set, serves POST /v1/webhooks/cases.
+	Webhook http.Handler
 }
 
 type api struct {
@@ -40,6 +42,9 @@ func New(opts Options) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.healthz)
 	mux.HandleFunc("GET /readyz", a.readyz)
+	if opts.Webhook != nil {
+		mux.Handle("POST /v1/webhooks/cases", opts.Webhook)
+	}
 	return mux
 }
 

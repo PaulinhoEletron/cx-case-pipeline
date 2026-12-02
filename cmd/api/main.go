@@ -16,7 +16,10 @@ import (
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/awsx"
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/config"
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/httpapi"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/intake"
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/lambdahttp"
+	sqsqueue "github.com/PaulinhoEletron/cx-case-pipeline/internal/queue/sqs"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/store/dynamo"
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/version"
 )
 
@@ -42,6 +45,12 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	handler := httpapi.New(httpapi.Options{
+		Webhook: &intake.Handler{
+			Repo:   dynamo.New(clients.DynamoDB, cfg.CasesTable),
+			Queue:  sqsqueue.New(clients.SQS, cfg.SQSQueueName),
+			Secret: []byte(cfg.WebhookSecret),
+			Logger: logger,
+		},
 		Version: version.Version,
 		Checkers: []httpapi.Checker{
 			awsx.DynamoDBChecker{Client: clients.DynamoDB},

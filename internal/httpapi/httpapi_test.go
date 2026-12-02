@@ -126,3 +126,17 @@ func TestMethodNotAllowed(t *testing.T) {
 func newReq(method, target string, _ io.Reader) *http.Request {
 	return httptest.NewRequestWithContext(context.Background(), method, target, nil)
 }
+
+func TestWebhookRoute(t *testing.T) {
+	h := New(Options{Webhook: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, newReq(http.MethodPost, "/v1/webhooks/cases", nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST code = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, newReq(http.MethodGet, "/v1/webhooks/cases", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET code = %d", rec.Code)
+	}
+}
