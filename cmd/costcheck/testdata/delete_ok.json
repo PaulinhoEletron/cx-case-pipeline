@@ -1,0 +1,1 @@
+{"resource_changes":[{"address":"aws_nat_gateway.n","type":"aws_nat_gateway","change":{"actions":["delete"],"after":null}}]}

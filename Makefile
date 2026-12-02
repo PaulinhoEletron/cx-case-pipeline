@@ -5,7 +5,15 @@ VERSION_PKG := github.com/PaulinhoEletron/cx-case-pipeline/internal/version.Vers
 GOBIN := $(shell go env GOPATH)/bin
 export PATH := $(PATH):$(GOBIN)
 
-.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample
+# Optional local settings (ALERT_EMAIL, AWS_REGION, ...).
+-include .env
+AWS_PROFILE ?= paulo
+AWS_REGION ?= us-east-1
+export AWS_PROFILE AWS_REGION
+TF := terraform -chdir=infra
+WEBHOOK_SECRET_PARAM := /cx-case-pipeline/webhook-secret
+
+.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample tf-init tf-fmt tf-validate plan cost-check webhook-secret
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -54,3 +62,42 @@ clean: ## Remove build output
 
 vuln: ## Scan dependencies and stdlib for known vulnerabilities
 	govulncheck ./...
+
+tf-fmt: ## terraform fmt -check on infra/
+	$(TF) fmt -check -recursive
+
+tf-validate: ## terraform init -backend=false + validate (no AWS needed)
+	$(TF) init -backend=false -input=false
+	$(TF) validate
+
+tf-init: ## terraform init with the state bucket for this AWS account
+	@account="$$(aws sts get-caller-identity --query Account --output text)" || exit 1; \
+	bucket="paulofsantos-tfstate-$$account"; \
+	if ! aws s3api head-bucket --bucket "$$bucket" 2>/dev/null; then \
+		echo "State bucket $$bucket does not exist. Create it once with:"; \
+		echo "  aws s3api create-bucket --bucket $$bucket --region $(AWS_REGION)"; \
+		echo "  aws s3api put-bucket-versioning --bucket $$bucket --versioning-configuration Status=Enabled"; \
+		echo "  aws s3api put-bucket-encryption --bucket $$bucket --server-side-encryption-configuration '{\"Rules\":[{\"ApplyServerSideEncryptionByDefault\":{\"SSEAlgorithm\":\"AES256\"}}]}'"; \
+		echo "  aws s3api put-public-access-block --bucket $$bucket --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"; \
+		echo "(outside us-east-1 add --create-bucket-configuration LocationConstraint=<region>)"; \
+		exit 1; \
+	fi; \
+	$(TF) init -input=false -backend-config=bucket=$$bucket -backend-config=region=$(AWS_REGION)
+
+plan: build ## Build, terraform plan (read-only), then cost-check the plan
+	@test -n "$(ALERT_EMAIL)" || { echo "ALERT_EMAIL is not set (see .env.example)"; exit 1; }
+	$(TF) plan -input=false -out=../dist/tf.plan -var alert_email=$(ALERT_EMAIL)
+	$(TF) show -json ../dist/tf.plan > dist/tf.plan.json
+	$(MAKE) cost-check
+
+cost-check: ## Fail if the plan JSON has forbidden resources (default dist/tf.plan.json)
+	go run ./cmd/costcheck $(PLAN_JSON)
+
+webhook-secret: ## Create the SSM webhook secret if missing (value is never printed)
+	@if aws ssm get-parameter --name $(WEBHOOK_SECRET_PARAM) --query Parameter.Version --output text >/dev/null 2>&1; then \
+		echo "$(WEBHOOK_SECRET_PARAM) already exists"; \
+	else \
+		aws ssm put-parameter --name $(WEBHOOK_SECRET_PARAM) --type SecureString \
+			--value "$$(openssl rand -base64 48)" --no-overwrite --tags Key=project,Value=cx-case-pipeline >/dev/null \
+		&& echo "created $(WEBHOOK_SECRET_PARAM)"; \
+	fi

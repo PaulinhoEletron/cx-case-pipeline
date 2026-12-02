@@ -20,8 +20,10 @@ type Config struct {
 	SQSEndpoint      string // empty means the real AWS endpoint
 	SQSQueueName     string
 	CasesTable       string
-	// WebhookSecret signs inbound webhooks. Later it will come from SSM.
-	WebhookSecret string
+	// WebhookSecret signs inbound webhooks. When empty, WebhookSecretParam
+	// names the SSM parameter that holds it (see ResolveSecret).
+	WebhookSecret      string
+	WebhookSecretParam string
 }
 
 // MinWebhookSecretLen is the minimum length of WEBHOOK_SECRET in bytes.
@@ -44,6 +46,8 @@ func Load(getenv func(string) string) (Config, error) {
 		SQSQueueName:     get("SQS_QUEUE_NAME", "cases"),
 		CasesTable:       get("CASES_TABLE", "cx-cases"),
 		WebhookSecret:    get("WEBHOOK_SECRET", ""),
+
+		WebhookSecretParam: get("WEBHOOK_SECRET_PARAM", ""),
 	}
 	return c, c.validate()
 }
@@ -71,8 +75,11 @@ func (c Config) validate() error {
 	if !tableNameRe.MatchString(c.CasesTable) {
 		errs = append(errs, fmt.Errorf("CASES_TABLE %q is invalid", c.CasesTable))
 	}
-	if len(c.WebhookSecret) < MinWebhookSecretLen {
-		errs = append(errs, fmt.Errorf("WEBHOOK_SECRET is required and must be at least %d bytes", MinWebhookSecretLen))
+	switch {
+	case c.WebhookSecret == "" && c.WebhookSecretParam != "":
+		// fetched from SSM at start-up; length is checked after the fetch
+	case len(c.WebhookSecret) < MinWebhookSecretLen:
+		errs = append(errs, fmt.Errorf("WEBHOOK_SECRET (or WEBHOOK_SECRET_PARAM) is required and the secret must be at least %d bytes", MinWebhookSecretLen))
 	}
 	return errors.Join(errs...)
 }

@@ -1,8 +1,5 @@
 ## What
 
-## Why
-<!-- Owner: one sentence, in your own words. -->
-
 ## How verified
 
 ## Cost impact

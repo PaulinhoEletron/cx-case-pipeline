@@ -40,6 +40,16 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if cfg.WebhookSecret == "" {
+		secrets, err := awsx.NewSSMSecrets(ctx, cfg.Region)
+		if err != nil {
+			return err
+		}
+		if cfg, err = config.ResolveSecret(ctx, cfg, secrets); err != nil {
+			return err
+		}
+	}
+
 	clients, err := awsx.NewClients(ctx, cfg)
 	if err != nil {
 		return err
@@ -53,7 +63,7 @@ func run(logger *slog.Logger) error {
 		},
 		Version: version.Version,
 		Checkers: []httpapi.Checker{
-			awsx.DynamoDBChecker{Client: clients.DynamoDB},
+			awsx.DynamoDBChecker{Client: clients.DynamoDB, TableName: cfg.CasesTable},
 			awsx.SQSChecker{Client: clients.SQS, QueueName: cfg.SQSQueueName},
 		},
 		Logger: logger,

@@ -29,6 +29,11 @@ func TestLoad(t *testing.T) {
 			want: Config{HTTPAddr: "127.0.0.1:9000", Region: "eu-west-1", DynamoDBEndpoint: "http://localhost:8000", SQSEndpoint: "http://localhost:9324", SQSQueueName: "q", CasesTable: "t-cases", WebhookSecret: testSecret},
 		},
 		{name: "missing secret", env: map[string]string{"WEBHOOK_SECRET": ""}, wantErr: true},
+		{
+			name: "secret from ssm param",
+			env:  map[string]string{"WEBHOOK_SECRET": "", "WEBHOOK_SECRET_PARAM": "/p/s"},
+			want: Config{HTTPAddr: ":8080", Region: "us-east-1", SQSQueueName: "cases", CasesTable: "cx-cases", WebhookSecretParam: "/p/s"},
+		},
 		{name: "short secret", env: map[string]string{"WEBHOOK_SECRET": "too-short"}, wantErr: true},
 		{name: "bad addr", env: map[string]string{"HTTP_ADDR": "8080"}, wantErr: true},
 		{name: "bad region", env: map[string]string{"AWS_REGION": "nowhere"}, wantErr: true},
