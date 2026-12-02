@@ -1,0 +1,49 @@
+provider "aws" {
+  region = var.region
+
+  default_tags {
+    tags = {
+      project    = var.project
+      managed_by = "terraform"
+    }
+  }
+}
+
+data "aws_caller_identity" "current" {}
+
+locals {
+  # The secret itself is created outside Terraform (make webhook-secret) so its
+  # value never lands in state. Only its name and ARN are used here.
+  webhook_secret_param = "/${var.project}/webhook-secret"
+  webhook_secret_arn   = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${local.webhook_secret_param}"
+}
+
+module "table" {
+  source = "./modules/table"
+  name   = "${var.project}-cases"
+}
+
+module "queue" {
+  source = "./modules/queue"
+  name   = "${var.project}-cases"
+}
+
+module "api" {
+  source               = "./modules/api"
+  function_name        = "${var.project}-api"
+  zip_path             = "${path.root}/../dist/api.zip"
+  table_name           = module.table.name
+  table_arn            = module.table.arn
+  queue_name           = module.queue.name
+  queue_arn            = module.queue.arn
+  webhook_secret_param = local.webhook_secret_param
+  webhook_secret_arn   = local.webhook_secret_arn
+  reserved_concurrency = var.reserved_concurrency
+}
+
+module "budget" {
+  source                = "./modules/budget"
+  project               = var.project
+  alert_email           = var.alert_email
+  create_account_budget = var.create_account_budget
+}

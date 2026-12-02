@@ -1,0 +1,27 @@
+variable "region" {
+  type    = string
+  default = "us-east-1"
+}
+
+variable "project" {
+  type    = string
+  default = "cx-case-pipeline"
+}
+
+variable "alert_email" {
+  type        = string
+  description = "Email that receives budget alerts (from .env ALERT_EMAIL)."
+}
+
+variable "create_account_budget" {
+  type        = bool
+  default     = true
+  description = "Create the account-wide budgets. True because this is the first project in the account; other projects set false so only one state owns them."
+}
+
+# New accounts with a Lambda quota of 10 cannot reserve concurrency: leave null
+# until the quota is raised, then set 2-5.
+variable "reserved_concurrency" {
+  type    = number
+  default = null
+}

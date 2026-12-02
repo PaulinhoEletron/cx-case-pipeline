@@ -39,14 +39,25 @@ func NewClients(ctx context.Context, cfg config.Config) (*Clients, error) {
 	}, nil
 }
 
-// DynamoDBChecker verifies DynamoDB is reachable.
-type DynamoDBChecker struct{ Client *dynamodb.Client }
+// DynamoDBChecker verifies DynamoDB is reachable. With TableName set it calls
+// DescribeTable (the only read permission the Lambda role has); otherwise it
+// lists at most one table (local stack).
+type DynamoDBChecker struct {
+	Client    *dynamodb.Client
+	TableName string
+}
 
 // Name implements httpapi.Checker.
 func (DynamoDBChecker) Name() string { return "dynamodb" }
 
-// Check lists at most one table.
+// Check describes the table, or lists at most one table when none is named.
 func (c DynamoDBChecker) Check(ctx context.Context) error {
+	if c.TableName != "" {
+		if _, err := c.Client.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: aws.String(c.TableName)}); err != nil {
+			return fmt.Errorf("dynamodb describe table: %w", err)
+		}
+		return nil
+	}
 	_, err := c.Client.ListTables(ctx, &dynamodb.ListTablesInput{Limit: aws.Int32(1)})
 	if err != nil {
 		return fmt.Errorf("dynamodb list tables: %w", err)
