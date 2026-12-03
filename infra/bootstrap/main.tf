@@ -116,8 +116,11 @@ data "aws_iam_policy_document" "deploy" {
   }
 
   statement {
-    sid     = "ApiGatewayV2"
-    actions = ["apigateway:GET", "apigateway:POST", "apigateway:PUT", "apigateway:PATCH", "apigateway:DELETE"]
+    sid = "ApiGatewayV2"
+    actions = [
+      "apigateway:GET", "apigateway:POST", "apigateway:PUT", "apigateway:PATCH", "apigateway:DELETE",
+      "apigateway:TagResource", "apigateway:UntagResource",
+    ]
     # API IDs are generated, so the APIs cannot be matched by name. The role is
     # still limited to API Gateway in this account and region.
     resources = [
