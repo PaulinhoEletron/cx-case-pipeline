@@ -1,0 +1,64 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: prod
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      TF_IN_AUTOMATION: "true"
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+      - name: Build Lambda zips
+        run: make build
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Terraform init
+        run: make tf-init
+      - name: Plan and cost-check
+        run: |
+          terraform -chdir=infra plan -input=false -out=../dist/tf.plan -var "alert_email=${ALERT_EMAIL}"
+          terraform -chdir=infra show -json ../dist/tf.plan > dist/tf.plan.json
+          make cost-check
+        env:
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+      - name: Apply the saved plan
+        run: terraform -chdir=infra apply -input=false ../dist/tf.plan
+      # The execute-api endpoint is disabled by design, so the smoke test
+      # invokes the live alias with an API Gateway v2 event instead of curl.
+      - name: Smoke test /healthz
+        run: |
+          fn="$(terraform -chdir=infra output -raw function_name)"
+          event='{"version":"2.0","routeKey":"GET /healthz","rawPath":"/healthz","rawQueryString":"","headers":{},"requestContext":{"http":{"method":"GET","path":"/healthz","protocol":"HTTP/1.1","sourceIp":"127.0.0.1"}},"isBase64Encoded":false}'
+          for i in 1 2 3 4 5; do
+            aws lambda invoke --function-name "$fn:live" --cli-binary-format raw-in-base64-out --payload "$event" out.json >/dev/null
+            if grep -q '"statusCode": *200' out.json; then echo "healthz ok"; exit 0; fi
+            echo "attempt $i failed: $(head -c 300 out.json)"; sleep 5
+          done
+          exit 1
