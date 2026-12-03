@@ -8,9 +8,12 @@ variable "project" {
   default = "cx-case-pipeline"
 }
 
-variable "github_repo" {
+# The repo uses GitHub's immutable OIDC subject (owner and repo IDs), so a
+# renamed or re-created repo cannot take over these roles. Check it with:
+#   gh api repos/<owner>/<repo>/actions/oidc/customization/sub
+variable "github_sub_prefix" {
   type    = string
-  default = "PaulinhoEletron/cx-case-pipeline"
+  default = "repo:PaulinhoEletron@196186770/cx-case-pipeline@1479800298"
 }
 
 variable "create_oidc_provider" {

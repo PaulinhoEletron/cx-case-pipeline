@@ -94,7 +94,9 @@ bootstrap-init: ## terraform init for infra/bootstrap (OIDC roles, owner only)
 
 bootstrap-plan: bootstrap-init ## Plan the OIDC roles (read-only) and cost-check the plan
 	@mkdir -p dist
-	@if aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[].Arn' --output text | grep -q 'oidc-provider/token.actions.githubusercontent.com'; \
+	@# Keep managing the provider if this state owns it; otherwise create it only if absent.
+	@if $(TFB) state list 2>/dev/null | grep -q '^aws_iam_openid_connect_provider.github'; then create=true; \
+	elif aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[].Arn' --output text | grep -q 'oidc-provider/token.actions.githubusercontent.com'; \
 		then create=false; else create=true; fi; \
 		echo "create_oidc_provider=$$create"; \
 		$(TFB) plan -input=false -out=../../dist/bootstrap.plan -var create_oidc_provider=$$create
