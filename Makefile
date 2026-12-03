@@ -7,13 +7,18 @@ export PATH := $(PATH):$(GOBIN)
 
 # Optional local settings (ALERT_EMAIL, AWS_REGION, ...).
 -include .env
+# Laptop default; CI (GitHub sets CI=true) uses the OIDC credentials instead.
+ifeq ($(CI),)
 AWS_PROFILE ?= paulo
+export AWS_PROFILE
+endif
 AWS_REGION ?= us-east-1
-export AWS_PROFILE AWS_REGION
+export AWS_REGION
 TF := terraform -chdir=infra
+TFB := terraform -chdir=infra/bootstrap
 WEBHOOK_SECRET_PARAM := /cx-case-pipeline/webhook-secret
 
-.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample tf-init tf-fmt tf-validate plan cost-check webhook-secret
+.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample tf-init tf-fmt tf-validate plan cost-check webhook-secret bootstrap-init bootstrap-plan bootstrap-apply
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -83,6 +88,25 @@ tf-init: ## terraform init with the state bucket for this AWS account
 		exit 1; \
 	fi; \
 	$(TF) init -input=false -backend-config=bucket=$$bucket -backend-config=region=$(AWS_REGION)
+
+bootstrap-init: ## terraform init for infra/bootstrap (OIDC roles, owner only)
+	$(MAKE) tf-init TF="$(TFB)"
+
+bootstrap-plan: bootstrap-init ## Plan the OIDC roles (read-only) and cost-check the plan
+	@mkdir -p dist
+	@# Keep managing the provider if this state owns it; otherwise create it only if absent.
+	@if $(TFB) state list 2>/dev/null | grep -q '^aws_iam_openid_connect_provider.github'; then create=true; \
+	elif aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[].Arn' --output text | grep -q 'oidc-provider/token.actions.githubusercontent.com'; \
+		then create=false; else create=true; fi; \
+		echo "create_oidc_provider=$$create"; \
+		$(TFB) plan -input=false -out=../../dist/bootstrap.plan -var create_oidc_provider=$$create
+	$(TFB) show -json ../../dist/bootstrap.plan > dist/bootstrap.plan.json
+	$(MAKE) cost-check PLAN_JSON=dist/bootstrap.plan.json
+
+bootstrap-apply: ## Apply the saved bootstrap plan (interactive, owner only, never in CI)
+	@test -f dist/bootstrap.plan || { echo "run make bootstrap-plan first"; exit 1; }
+	@read -p "Apply dist/bootstrap.plan to the AWS account? [y/N] " a; [ "$$a" = y ] || { echo aborted; exit 1; }
+	$(TFB) apply -input=false ../../dist/bootstrap.plan
 
 plan: build ## Build, terraform plan (read-only), then cost-check the plan
 	@test -n "$(ALERT_EMAIL)" || { echo "ALERT_EMAIL is not set (see .env.example)"; exit 1; }
