@@ -54,12 +54,20 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	repo := dynamo.New(clients.DynamoDB, cfg.CasesTable)
+	queue := sqsqueue.New(clients.SQS, cfg.SQSQueueName)
 	handler := httpapi.New(httpapi.Options{
 		Webhook: &intake.Handler{
-			Repo:   dynamo.New(clients.DynamoDB, cfg.CasesTable),
-			Queue:  sqsqueue.New(clients.SQS, cfg.SQSQueueName),
+			Repo:   repo,
+			Queue:  queue,
 			Secret: []byte(cfg.WebhookSecret),
 			Logger: logger,
+		},
+		Form: &intake.FormHandler{
+			Repo:    repo,
+			Queue:   queue,
+			Limiter: dynamo.NewLimiter(clients.DynamoDB, cfg.CasesTable, cfg.FormRateLimit, cfg.FormRateWindow),
+			Logger:  logger,
 		},
 		Version: version.Version,
 		Checkers: []httpapi.Checker{

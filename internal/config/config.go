@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 var tableNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,255}$`)
@@ -24,6 +26,9 @@ type Config struct {
 	// names the SSM parameter that holds it (see ResolveSecret).
 	WebhookSecret      string
 	WebhookSecretParam string
+	// FormRateLimit submissions are allowed per visitor per FormRateWindow.
+	FormRateLimit  int
+	FormRateWindow time.Duration
 }
 
 // MinWebhookSecretLen is the minimum length of WEBHOOK_SECRET in bytes.
@@ -38,6 +43,15 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		return def
 	}
+	var errs []error
+	limit, err := strconv.Atoi(get("FORM_RATE_LIMIT", "5"))
+	if err != nil || limit < 1 {
+		errs = append(errs, errors.New("FORM_RATE_LIMIT must be an integer >= 1"))
+	}
+	window, err := time.ParseDuration(get("FORM_RATE_WINDOW", "10m"))
+	if err != nil || window < time.Second {
+		errs = append(errs, errors.New("FORM_RATE_WINDOW must be a duration >= 1s, e.g. 10m"))
+	}
 	c := Config{
 		HTTPAddr:         get("HTTP_ADDR", ":8080"),
 		Region:           get("AWS_REGION", "us-east-1"),
@@ -48,8 +62,10 @@ func Load(getenv func(string) string) (Config, error) {
 		WebhookSecret:    get("WEBHOOK_SECRET", ""),
 
 		WebhookSecretParam: get("WEBHOOK_SECRET_PARAM", ""),
+		FormRateLimit:      limit,
+		FormRateWindow:     window,
 	}
-	return c, c.validate()
+	return c, errors.Join(append(errs, c.validate())...)
 }
 
 func (c Config) validate() error {
