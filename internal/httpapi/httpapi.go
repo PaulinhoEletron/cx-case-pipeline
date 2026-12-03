@@ -24,6 +24,8 @@ type Options struct {
 	Logger       *slog.Logger
 	// Webhook, when set, serves POST /v1/webhooks/cases.
 	Webhook http.Handler
+	// Form, when set, serves POST /v1/cases.
+	Form http.Handler
 }
 
 type api struct {
@@ -44,6 +46,9 @@ func New(opts Options) http.Handler {
 	mux.HandleFunc("GET /readyz", a.readyz)
 	if opts.Webhook != nil {
 		mux.Handle("POST /v1/webhooks/cases", opts.Webhook)
+	}
+	if opts.Form != nil {
+		mux.Handle("POST /v1/cases", opts.Form)
 	}
 	return mux
 }

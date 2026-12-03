@@ -1,0 +1,193 @@
+package intake
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/cases"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/ratelimit"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/store/memory"
+)
+
+type failLimiter struct{}
+
+func (failLimiter) Allow(context.Context, string) (bool, time.Duration, error) {
+	return false, 0, errors.New("dynamo down")
+}
+
+type formEnv struct {
+	h    *FormHandler
+	repo *memory.Repo
+	q    *fakeQueue
+}
+
+func newFormEnv(limit int) *formEnv {
+	e := &formEnv{repo: memory.New(), q: &fakeQueue{}}
+	now := time.Unix(1_800_000_000, 0)
+	e.h = &FormHandler{
+		Repo: e.repo, Queue: e.q,
+		Limiter: &ratelimit.Memory{Limit: limit, Window: 10 * time.Minute, Now: func() time.Time { return now }},
+		Now:     func() time.Time { return now },
+		Logger:  slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	}
+	return e
+}
+
+const goodForm = `{"customer_email":"a@example.com","subject":"Hello","body":"Where is my order?"}`
+
+func (e *formEnv) post(body string, hdr map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/cases", strings.NewReader(body))
+	req.RemoteAddr = "192.0.2.1:4000"
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestFormCreate(t *testing.T) {
+	e := newFormEnv(5)
+	rec := e.post(goodForm, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("code = %d, body %s", rec.Code, rec.Body)
+	}
+	m := decode(t, rec)
+	id, _ := m["id"].(string)
+	if m["status"] != "received" || id == "" || e.q.count() != 1 {
+		t.Fatalf("resp %v enqueued %d", m, e.q.count())
+	}
+	c, err := e.repo.Get(context.Background(), id)
+	if err != nil || c.Source != cases.SourceForm {
+		t.Fatalf("case %+v err %v", c, err)
+	}
+	// Without a key every submit is a new case.
+	if id2, _ := decode(t, e.post(goodForm, nil))["id"].(string); id2 == id {
+		t.Fatal("same id without idempotency key")
+	}
+}
+
+func TestFormIdempotencyKey(t *testing.T) {
+	e := newFormEnv(5)
+	retry := "retry-attempt-0001"
+	h := map[string]string{HeaderIdempotencyKey: retry}
+	r1 := e.post(goodForm, h)
+	r2 := e.post(goodForm, h)
+	if r1.Code != http.StatusCreated || r2.Code != http.StatusOK {
+		t.Fatalf("codes %d %d", r1.Code, r2.Code)
+	}
+	if decode(t, r1)["id"] != decode(t, r2)["id"] {
+		t.Fatal("ids differ for the same key")
+	}
+	// Another visitor with the same key gets its own case.
+	r3 := e.post(goodForm, map[string]string{HeaderIdempotencyKey: retry, "CF-Connecting-IP": "198.51.100.7"})
+	if r3.Code != http.StatusCreated || decode(t, r3)["id"] == decode(t, r1)["id"] {
+		t.Fatalf("cross-visitor collision: %d", r3.Code)
+	}
+}
+
+func TestFormRejections(t *testing.T) {
+	big := `{"customer_email":"a@example.com","subject":"s","body":"` + strings.Repeat("a", MaxFormBodyBytes) + `"}`
+	tests := []struct {
+		name string
+		body string
+		hdr  map[string]string
+		want int
+	}{
+		{name: "too large", body: big, want: 413},
+		{name: "not json", body: `nope`, want: 400},
+		{name: "unknown field", body: `{"customer_email":"a@example.com","subject":"s","body":"b","x":1}`, want: 400},
+		{name: "trailing data", body: goodForm + `{}`, want: 400},
+		{name: "missing email", body: `{"subject":"s","body":"b"}`, want: 400},
+		{name: "bad email", body: `{"customer_email":"nope","subject":"s","body":"b"}`, want: 400},
+		{name: "missing subject", body: `{"customer_email":"a@example.com","body":"b"}`, want: 400},
+		{name: "missing body", body: `{"customer_email":"a@example.com","subject":"s"}`, want: 400},
+		{name: "long subject", body: `{"customer_email":"a@example.com","body":"b","subject":"` + strings.Repeat("s", 201) + `"}`, want: 400},
+		{name: "key too short", body: goodForm, hdr: map[string]string{HeaderIdempotencyKey: "short"}, want: 400},
+		{name: "key bad chars", body: goodForm, hdr: map[string]string{HeaderIdempotencyKey: "abcdefgh!@#$"}, want: 400},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newFormEnv(5)
+			rec := e.post(tt.body, tt.hdr)
+			if rec.Code != tt.want {
+				t.Fatalf("code = %d, want %d, body %s", rec.Code, tt.want, rec.Body)
+			}
+			if e.q.count() != 0 {
+				t.Fatal("must not enqueue")
+			}
+			if _, ok := decode(t, rec)["error"]; !ok {
+				t.Fatalf("no error shape: %s", rec.Body)
+			}
+		})
+	}
+}
+
+func TestFormRateLimit(t *testing.T) {
+	e := newFormEnv(2)
+	for i := 0; i < 2; i++ {
+		if rec := e.post(goodForm, nil); rec.Code != http.StatusCreated {
+			t.Fatalf("post %d code %d", i, rec.Code)
+		}
+	}
+	rec := e.post(goodForm, nil)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("code %d retry-after %q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	// Another IP is unaffected.
+	if rec := e.post(goodForm, map[string]string{"CF-Connecting-IP": "198.51.100.9"}); rec.Code != http.StatusCreated {
+		t.Fatalf("other ip code %d", rec.Code)
+	}
+}
+
+func TestFormFailures503(t *testing.T) {
+	t.Run("limiter error fails closed", func(t *testing.T) {
+		e := newFormEnv(5)
+		e.h.Limiter = failLimiter{}
+		rec := e.post(goodForm, nil)
+		if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "dynamo") {
+			t.Fatalf("code %d body %s", rec.Code, rec.Body)
+		}
+		if e.q.count() != 0 {
+			t.Fatal("must not enqueue")
+		}
+	})
+	t.Run("enqueue error", func(t *testing.T) {
+		e := newFormEnv(5)
+		e.q.fail = errors.New("boom")
+		if rec := e.post(goodForm, nil); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("code %d", rec.Code)
+		}
+	})
+}
+
+func TestClientIP(t *testing.T) {
+	tests := []struct {
+		name, remote, cf, want string
+	}{
+		{"cloudflare header wins", "10.0.0.1:1234", "203.0.113.5", "203.0.113.5"},
+		{"ipv6 header", "10.0.0.1:1234", "2001:db8::1", "2001:db8::1"},
+		{"invalid header falls back", "10.0.0.1:1234", "not-an-ip", "10.0.0.1"},
+		{"no header uses remote host", "192.0.2.9:80", "", "192.0.2.9"},
+		{"remote without port", "192.0.2.9", "", "192.0.2.9"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", nil)
+			r.RemoteAddr = tt.remote
+			if tt.cf != "" {
+				r.Header.Set("CF-Connecting-IP", tt.cf)
+			}
+			if got := ClientIP(r); got != tt.want {
+				t.Fatalf("got %q want %q", got, tt.want)
+			}
+		})
+	}
+}

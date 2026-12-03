@@ -140,3 +140,12 @@ func TestWebhookRoute(t *testing.T) {
 		t.Fatalf("GET code = %d", rec.Code)
 	}
 }
+
+func TestFormRoute(t *testing.T) {
+	h := New(Options{Form: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) })})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/cases", nil))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("code = %d", rec.Code)
+	}
+}

@@ -110,38 +110,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	duplicate := false
-	switch err := h.Repo.Create(ctx, c); {
-	case err == nil:
-	case errors.Is(err, cases.ErrAlreadyExists):
-		duplicate = true
-		existing, gerr := h.Repo.Get(ctx, c.ID)
-		if gerr != nil {
-			log.Error("load duplicate case", "case_id", c.ID, "error", gerr.Error())
-			fail(w, http.StatusServiceUnavailable, "unavailable", "Temporarily unavailable, retry")
-			return
-		}
-		if existing.Status != cases.StatusReceived {
-			writeJSON(w, http.StatusOK, map[string]any{"id": c.ID, "duplicate": true})
-			return
-		}
-	default:
-		log.Error("create case", "case_id", c.ID, "error", err.Error())
-		fail(w, http.StatusServiceUnavailable, "unavailable", "Temporarily unavailable, retry")
+	res, ok := store(ctx, w, h.Repo, h.Queue, log, c)
+	if !ok {
 		return
 	}
-
-	// A duplicate still in "received" may have lost its message earlier, so
-	// enqueue again; the worker is idempotent.
-	if err := h.Queue.Enqueue(ctx, c.ID); err != nil {
-		log.Error("enqueue case", "case_id", c.ID, "error", err.Error())
-		fail(w, http.StatusServiceUnavailable, "unavailable", "Temporarily unavailable, retry")
-		return
-	}
-	if duplicate {
+	if res.Duplicate {
 		writeJSON(w, http.StatusOK, map[string]any{"id": c.ID, "duplicate": true})
 		return
 	}
-	log.Info("case accepted", "case_id", c.ID)
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": c.ID})
 }
