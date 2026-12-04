@@ -138,7 +138,36 @@ data "aws_iam_policy_document" "deploy" {
       "arn:aws:apigateway:${var.region}::/apis",
       "arn:aws:apigateway:${var.region}::/apis/*",
       "arn:aws:apigateway:${var.region}::/tags/*",
+      "arn:aws:apigateway:${var.region}::/domainnames",
+      "arn:aws:apigateway:${var.region}::/domainnames/*", # includes API mappings
     ]
+  }
+
+  statement {
+    sid = "AcmCertificates"
+    actions = [
+      "acm:DescribeCertificate", "acm:DeleteCertificate", "acm:ListTagsForCertificate",
+      "acm:AddTagsToCertificate", "acm:RemoveTagsFromCertificate",
+    ]
+    resources = [format("${local.arn_prefix}:certificate/*", "acm")]
+  }
+
+  statement {
+    sid       = "AcmRequestCertificate"
+    actions   = ["acm:RequestCertificate"]
+    resources = ["*"] # RequestCertificate does not support resource-level permissions.
+
+    # ...so restrict it by condition: only our own domain, only DNS validation.
+    condition {
+      test     = "ForAllValues:StringLike"
+      variable = "acm:DomainNames"
+      values   = ["*.paulofsantos.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "acm:ValidationMethod"
+      values   = ["DNS"]
+    }
   }
 
   statement {

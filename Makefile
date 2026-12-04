@@ -17,8 +17,9 @@ export AWS_REGION
 TF := terraform -chdir=infra
 TFB := terraform -chdir=infra/bootstrap
 WEBHOOK_SECRET_PARAM := /cx-case-pipeline/webhook-secret
+ORIGIN_SECRET_PARAM := /cx-case-pipeline/origin-auth
 
-.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample worker tf-init tf-fmt tf-validate plan cost-check webhook-secret bootstrap-init bootstrap-plan bootstrap-apply
+.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample worker tf-init tf-fmt tf-validate plan cost-check webhook-secret origin-secret outputs bootstrap-init bootstrap-plan bootstrap-apply
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -129,3 +130,16 @@ webhook-secret: ## Create the SSM webhook secret if missing (value is never prin
 			--value "$$(openssl rand -base64 48)" --no-overwrite --tags Key=project,Value=cx-case-pipeline >/dev/null \
 		&& echo "created $(WEBHOOK_SECRET_PARAM)"; \
 	fi
+
+origin-secret: ## Create the SSM origin-auth secret if missing (value is never printed)
+	@if aws ssm get-parameter --name $(ORIGIN_SECRET_PARAM) --query Parameter.Version --output text >/dev/null 2>&1; then \
+		echo "$(ORIGIN_SECRET_PARAM) exists"; \
+	else \
+		aws ssm put-parameter --name $(ORIGIN_SECRET_PARAM) --type SecureString \
+			--value "$$(openssl rand -hex 32)" --no-overwrite --tags Key=project,Value=cx-case-pipeline >/dev/null \
+		&& echo "created $(ORIGIN_SECRET_PARAM)"; \
+	fi
+	@echo "Copy it from the AWS console: Systems Manager > Parameter Store > $(ORIGIN_SECRET_PARAM) > Show decrypted value"
+
+outputs: ## Show the Terraform outputs (none are sensitive)
+	$(TF) output
