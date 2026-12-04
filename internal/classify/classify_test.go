@@ -1,0 +1,86 @@
+package classify
+
+import (
+	"context"
+	"errors"
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/cases"
+)
+
+func TestFake(t *testing.T) {
+	tests := []struct {
+		name, subject, body string
+		want                Result
+	}{
+		{"billing", "Refund please", "I was charged twice", Result{Category: CategoryBilling, Urgency: UrgencyMedium, Confidence: 0.85}},
+		{"order", "Where is it", "my delivery is late", Result{Category: CategoryOrder, Urgency: UrgencyMedium, Confidence: 0.85}},
+		{"outage", "Help", "The service is DOWN for everyone", Result{Category: CategoryOutage, Urgency: UrgencyHigh, Confidence: 0.9}},
+		{"account", "Login", "cannot reset my password", Result{Category: CategoryAccount, Urgency: UrgencyMedium, Confidence: 0.8}},
+		{"technical", "Crash", "the app shows an error", Result{Category: CategoryTechnical, Urgency: UrgencyMedium, Confidence: 0.8}},
+		{"other", "Hello", "just saying hi", Result{Category: CategoryOther, Urgency: UrgencyLow, Confidence: 0.3}},
+		{"ids", "Invoice", "ACC-123 and ORD-456 are affected", Result{Category: CategoryBilling, AccountID: "ACC-123", OrderID: "ORD-456", Urgency: UrgencyMedium, Confidence: 0.85}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := Input{CaseID: "c1", Subject: tt.subject, Body: tt.body, Source: cases.SourceForm}
+			got, err := Fake{}.Classify(context.Background(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Fatalf("got %+v want %+v", got, tt.want)
+			}
+			again, _ := Fake{}.Classify(context.Background(), in)
+			if again != got {
+				t.Fatalf("not deterministic: %+v vs %+v", got, again)
+			}
+		})
+	}
+}
+
+func TestFakeCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (Fake{}).Classify(ctx, Input{Subject: "refund"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestParseResult(t *testing.T) {
+	ok := `{"category":"billing","account_id":"ACC-1","urgency":"low","confidence":0.5}`
+	if r, err := ParseResult([]byte(ok)); err != nil || r.Category != CategoryBilling || r.AccountID != "ACC-1" {
+		t.Fatalf("valid output rejected: %+v %v", r, err)
+	}
+	tests := []struct{ name, in string }{
+		{"unknown field", `{"category":"other","urgency":"low","confidence":0.5,"extra":1}`},
+		{"bad category", `{"category":"spam","urgency":"low","confidence":0.5}`},
+		{"bad urgency", `{"category":"other","urgency":"urgent","confidence":0.5}`},
+		{"confidence high", `{"category":"other","urgency":"low","confidence":1.5}`},
+		{"confidence negative", `{"category":"other","urgency":"low","confidence":-0.1}`},
+		{"oversized", `{"category":"other","urgency":"low","confidence":0.5,"account_id":"` + strings.Repeat("a", MaxOutputBytes) + `"}`},
+		{"trailing data", ok + ` {"x":1}`},
+		{"trailing garbage", ok + `xyz`},
+		{"bad account id", `{"category":"other","account_id":"a b;drop","urgency":"low","confidence":0.5}`},
+		{"long order id", `{"category":"other","order_id":"` + strings.Repeat("1", 65) + `","urgency":"low","confidence":0.5}`},
+		{"malformed", `{"category":`},
+		{"empty", ``},
+		{"wrong type", `{"category":"other","urgency":"low","confidence":"high"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := ParseResult([]byte(tt.in)); !errors.Is(err, ErrInvalidOutput) {
+				t.Fatalf("got %v, want ErrInvalidOutput", err)
+			}
+		})
+	}
+}
+
+func TestValidateNaN(t *testing.T) {
+	r := Result{Category: CategoryOther, Urgency: UrgencyLow, Confidence: math.NaN()}
+	if err := r.Validate(); !errors.Is(err, ErrInvalidOutput) {
+		t.Fatalf("got %v", err)
+	}
+}
