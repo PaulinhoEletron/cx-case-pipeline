@@ -40,7 +40,7 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if cfg.WebhookSecret == "" {
+	if cfg.WebhookSecret == "" || cfg.OriginAuth == "" {
 		secrets, err := awsx.NewSSMSecrets(ctx, cfg.Region)
 		if err != nil {
 			return err
@@ -56,7 +56,7 @@ func run(logger *slog.Logger) error {
 	}
 	repo := dynamo.New(clients.DynamoDB, cfg.CasesTable)
 	queue := sqsqueue.New(clients.SQS, cfg.SQSQueueName)
-	handler := httpapi.New(httpapi.Options{
+	api := httpapi.New(httpapi.Options{
 		Webhook: &intake.Handler{
 			Repo:   repo,
 			Queue:  queue,
@@ -76,6 +76,8 @@ func run(logger *slog.Logger) error {
 		},
 		Logger: logger,
 	})
+	// The whole mux, health checks included, is reachable only through Cloudflare.
+	handler := httpapi.RequireOrigin([]byte(cfg.OriginAuth), api)
 
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
 		logger.Info("starting lambda", "version", version.Version)

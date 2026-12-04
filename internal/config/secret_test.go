@@ -34,6 +34,9 @@ func TestResolveSecret(t *testing.T) {
 		{name: "found", cfg: Config{WebhookSecretParam: "/p"}, g: &fakeGetter{val: long}, want: long, wantCalls: 1},
 		{name: "not found", cfg: Config{WebhookSecretParam: "/p"}, g: &fakeGetter{err: ErrSecretNotFound}, wantCalls: 1, wantErr: ErrSecretNotFound},
 		{name: "error", cfg: Config{WebhookSecretParam: "/p"}, g: &fakeGetter{err: errors.New("boom")}, wantCalls: 1, anyErr: true},
+		{name: "origin found", cfg: Config{WebhookSecret: long, OriginAuthParam: "/o"}, g: &fakeGetter{val: long}, want: long, wantCalls: 1},
+		{name: "origin not found", cfg: Config{WebhookSecret: long, OriginAuthParam: "/o"}, g: &fakeGetter{err: ErrSecretNotFound}, wantCalls: 1, wantErr: ErrSecretNotFound},
+		{name: "origin too short", cfg: Config{WebhookSecret: long, OriginAuthParam: "/o"}, g: &fakeGetter{val: "short"}, wantCalls: 1, anyErr: true},
 		{name: "too short", cfg: Config{WebhookSecretParam: "/p"}, g: &fakeGetter{val: "short"}, wantCalls: 1, anyErr: true},
 	}
 	for _, tt := range tests {

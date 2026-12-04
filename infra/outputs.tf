@@ -28,3 +28,8 @@ output "acm_validation_records" {
     }
   ]
 }
+
+output "domain_target" {
+  description = "CNAME target for the custom domain in Cloudflare (proxied)."
+  value       = aws_apigatewayv2_domain_name.domain.domain_name_configuration[0].target_domain_name
+}

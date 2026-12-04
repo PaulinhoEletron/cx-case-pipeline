@@ -16,6 +16,9 @@ locals {
   # value never lands in state. Only its name and ARN are used here.
   webhook_secret_param = "/${var.project}/webhook-secret"
   webhook_secret_arn   = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${local.webhook_secret_param}"
+  # Shared secret Cloudflare sends as X-Origin-Auth (make origin-secret).
+  origin_auth_param = "/${var.project}/origin-auth"
+  origin_auth_arn   = "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${local.origin_auth_param}"
 }
 
 module "table" {
@@ -38,6 +41,8 @@ module "api" {
   queue_arn            = module.queue.arn
   webhook_secret_param = local.webhook_secret_param
   webhook_secret_arn   = local.webhook_secret_arn
+  origin_auth_param    = local.origin_auth_param
+  origin_auth_arn      = local.origin_auth_arn
   reserved_concurrency = var.reserved_concurrency
 }
 
@@ -71,4 +76,20 @@ resource "aws_acm_certificate" "domain" {
   lifecycle {
     create_before_destroy = true
   }
+}
+
+resource "aws_apigatewayv2_domain_name" "domain" {
+  domain_name = var.domain_name
+
+  domain_name_configuration {
+    certificate_arn = aws_acm_certificate.domain.arn
+    endpoint_type   = "REGIONAL"
+    security_policy = "TLS_1_2"
+  }
+}
+
+resource "aws_apigatewayv2_api_mapping" "domain" {
+  api_id      = module.api.api_id
+  domain_name = aws_apigatewayv2_domain_name.domain.id
+  stage       = module.api.stage_id
 }

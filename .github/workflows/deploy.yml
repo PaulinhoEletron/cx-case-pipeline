@@ -52,13 +52,16 @@ jobs:
         run: terraform -chdir=infra apply -input=false ../dist/tf.plan
       # The execute-api endpoint is disabled by design, so the smoke test
       # invokes the live alias with an API Gateway v2 event instead of curl.
+      # The origin guard answers 403 without the Cloudflare header: 403 proves
+      # the function started and loaded its secrets; a start-up failure is an
+      # error payload instead.
       - name: Smoke test /healthz
         run: |
           fn="$(terraform -chdir=infra output -raw function_name)"
           event='{"version":"2.0","routeKey":"GET /healthz","rawPath":"/healthz","rawQueryString":"","headers":{},"requestContext":{"http":{"method":"GET","path":"/healthz","protocol":"HTTP/1.1","sourceIp":"127.0.0.1"}},"isBase64Encoded":false}'
           for i in 1 2 3 4 5; do
             aws lambda invoke --function-name "$fn:live" --cli-binary-format raw-in-base64-out --payload "$event" out.json >/dev/null
-            if grep -q '"statusCode": *200' out.json; then echo "healthz ok"; exit 0; fi
+            if grep -Eq '"statusCode": *(200|403)' out.json; then echo "healthz ok"; exit 0; fi
             echo "attempt $i failed: $(head -c 300 out.json)"; sleep 5
           done
           exit 1

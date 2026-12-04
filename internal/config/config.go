@@ -28,6 +28,10 @@ type Config struct {
 	// names the SSM parameter that holds it (see ResolveSecret).
 	WebhookSecret      string
 	WebhookSecretParam string
+	// OriginAuth is the shared secret Cloudflare sends in X-Origin-Auth.
+	// When empty, OriginAuthParam names the SSM parameter that holds it.
+	OriginAuth      string
+	OriginAuthParam string
 	// FormRateLimit submissions are allowed per visitor per FormRateWindow.
 	FormRateLimit  int
 	FormRateWindow time.Duration
@@ -39,7 +43,7 @@ type Config struct {
 	LLMSourceDailyLimit int
 }
 
-// MinWebhookSecretLen is the minimum length of WEBHOOK_SECRET in bytes.
+// MinWebhookSecretLen is the minimum length of WEBHOOK_SECRET and ORIGIN_AUTH in bytes.
 const MinWebhookSecretLen = 32
 
 // Load reads the configuration using getenv (usually os.Getenv), applies
@@ -70,10 +74,12 @@ func Load(getenv func(string) string) (Config, error) {
 		WebhookSecret:    get("WEBHOOK_SECRET", ""),
 
 		WebhookSecretParam: get("WEBHOOK_SECRET_PARAM", ""),
+		OriginAuth:         get("ORIGIN_AUTH", ""),
+		OriginAuthParam:    get("ORIGIN_AUTH_PARAM", ""),
 		FormRateLimit:      limit,
 		FormRateWindow:     window,
 	}
-	return c, errors.Join(append(errs, c.validate(), c.validateSecret())...)
+	return c, errors.Join(append(errs, c.validate(), c.validateSecret(), c.validateOrigin())...)
 }
 
 // LoadWorker reads the settings the worker needs (region, endpoints, queue
@@ -149,4 +155,14 @@ func (c Config) validateSecret() error {
 		errs = append(errs, fmt.Errorf("WEBHOOK_SECRET (or WEBHOOK_SECRET_PARAM) is required and the secret must be at least %d bytes", MinWebhookSecretLen))
 	}
 	return errors.Join(errs...)
+}
+
+func (c Config) validateOrigin() error {
+	switch {
+	case c.OriginAuth == "" && c.OriginAuthParam != "":
+		// fetched from SSM at start-up; length is checked after the fetch
+	case len(c.OriginAuth) < MinWebhookSecretLen:
+		return fmt.Errorf("ORIGIN_AUTH (or ORIGIN_AUTH_PARAM) is required and the secret must be at least %d bytes", MinWebhookSecretLen)
+	}
+	return nil
 }
