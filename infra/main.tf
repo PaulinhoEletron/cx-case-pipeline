@@ -41,6 +41,17 @@ module "api" {
   reserved_concurrency = var.reserved_concurrency
 }
 
+module "worker" {
+  source               = "./modules/worker"
+  function_name        = "${var.project}-worker"
+  zip_path             = "${path.root}/../dist/worker.zip"
+  table_name           = module.table.name
+  table_arn            = module.table.arn
+  queue_name           = module.queue.name
+  queue_arn            = module.queue.arn
+  reserved_concurrency = var.reserved_concurrency
+}
+
 module "budget" {
   source                = "./modules/budget"
   project               = var.project

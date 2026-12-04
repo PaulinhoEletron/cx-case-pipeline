@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
 )
@@ -15,6 +16,8 @@ import (
 type API interface {
 	GetQueueUrl(ctx context.Context, in *awssqs.GetQueueUrlInput, opts ...func(*awssqs.Options)) (*awssqs.GetQueueUrlOutput, error)
 	SendMessage(ctx context.Context, in *awssqs.SendMessageInput, opts ...func(*awssqs.Options)) (*awssqs.SendMessageOutput, error)
+	ReceiveMessage(ctx context.Context, in *awssqs.ReceiveMessageInput, opts ...func(*awssqs.Options)) (*awssqs.ReceiveMessageOutput, error)
+	DeleteMessage(ctx context.Context, in *awssqs.DeleteMessageInput, opts ...func(*awssqs.Options)) (*awssqs.DeleteMessageOutput, error)
 }
 
 // Queue sends case IDs to one queue. The queue URL is resolved once.
@@ -58,6 +61,47 @@ func (q *Queue) Enqueue(ctx context.Context, caseID string) error {
 		MessageBody: aws.String(string(body)),
 	}); err != nil {
 		return fmt.Errorf("send message: %w", err)
+	}
+	return nil
+}
+
+// Receive long-polls for up to 10 messages and returns them in the shape
+// Lambda delivers them, so local runs can feed the same handler. It returns
+// an empty slice when the wait time passes with no messages.
+func (q *Queue) Receive(ctx context.Context, waitSeconds int32) ([]events.SQSMessage, error) {
+	url, err := q.queueURL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := q.api.ReceiveMessage(ctx, &awssqs.ReceiveMessageInput{
+		QueueUrl:            aws.String(url),
+		MaxNumberOfMessages: 10,
+		WaitTimeSeconds:     waitSeconds,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("receive messages: %w", err)
+	}
+	msgs := make([]events.SQSMessage, 0, len(out.Messages))
+	for _, m := range out.Messages {
+		msgs = append(msgs, events.SQSMessage{
+			MessageId:     aws.ToString(m.MessageId),
+			ReceiptHandle: aws.ToString(m.ReceiptHandle),
+			Body:          aws.ToString(m.Body),
+		})
+	}
+	return msgs, nil
+}
+
+// Delete removes a received message from the queue.
+func (q *Queue) Delete(ctx context.Context, receiptHandle string) error {
+	url, err := q.queueURL(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := q.api.DeleteMessage(ctx, &awssqs.DeleteMessageInput{
+		QueueUrl: aws.String(url), ReceiptHandle: aws.String(receiptHandle),
+	}); err != nil {
+		return fmt.Errorf("delete message: %w", err)
 	}
 	return nil
 }

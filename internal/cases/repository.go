@@ -24,6 +24,9 @@ type Repository interface {
 	// expectedVersion. It returns ErrNotFound, ErrConflict (stale version) or
 	// ErrInvalidTransition, and bumps Version and UpdatedAt on success.
 	UpdateStatus(ctx context.Context, id string, expectedVersion int, to Status, at time.Time) (Case, error)
+	// Classify moves a received case to classified and stores its category,
+	// with the same version and transition checks as UpdateStatus.
+	Classify(ctx context.Context, id string, expectedVersion int, category string, at time.Time) (Case, error)
 	// AppendHistory adds an entry; ErrAlreadyExists if its ID is taken.
 	AppendHistory(ctx context.Context, e HistoryEntry) error
 	// ListHistory returns all entries of a case, oldest first.

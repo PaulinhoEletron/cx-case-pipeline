@@ -65,7 +65,27 @@ func Load(getenv func(string) string) (Config, error) {
 		FormRateLimit:      limit,
 		FormRateWindow:     window,
 	}
-	return c, errors.Join(append(errs, c.validate())...)
+	return c, errors.Join(append(errs, c.validate(), c.validateSecret())...)
+}
+
+// LoadWorker reads the settings the worker needs (region, endpoints, queue
+// and table). It does not need the webhook secret or the form rate limit.
+func LoadWorker(getenv func(string) string) (Config, error) {
+	get := func(key, def string) string {
+		if v := strings.TrimSpace(getenv(key)); v != "" {
+			return v
+		}
+		return def
+	}
+	c := Config{
+		HTTPAddr:         ":8080",
+		Region:           get("AWS_REGION", "us-east-1"),
+		DynamoDBEndpoint: get("DYNAMODB_ENDPOINT", ""),
+		SQSEndpoint:      get("SQS_ENDPOINT", ""),
+		SQSQueueName:     get("SQS_QUEUE_NAME", "cases"),
+		CasesTable:       get("CASES_TABLE", "cx-cases"),
+	}
+	return c, c.validate()
 }
 
 func (c Config) validate() error {
@@ -91,6 +111,11 @@ func (c Config) validate() error {
 	if !tableNameRe.MatchString(c.CasesTable) {
 		errs = append(errs, fmt.Errorf("CASES_TABLE %q is invalid", c.CasesTable))
 	}
+	return errors.Join(errs...)
+}
+
+func (c Config) validateSecret() error {
+	var errs []error
 	switch {
 	case c.WebhookSecret == "" && c.WebhookSecretParam != "":
 		// fetched from SSM at start-up; length is checked after the fetch

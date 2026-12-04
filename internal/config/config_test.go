@@ -60,3 +60,18 @@ func TestLoad(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadWorker(t *testing.T) {
+	c, err := LoadWorker(func(k string) string {
+		return map[string]string{"CASES_TABLE": "my-table", "SQS_QUEUE_NAME": "q1"}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CasesTable != "my-table" || c.SQSQueueName != "q1" || c.Region != "us-east-1" {
+		t.Fatalf("config = %+v", c)
+	}
+	if _, err := LoadWorker(func(k string) string { return map[string]string{"SQS_ENDPOINT": "nope"}[k] }); err == nil {
+		t.Fatal("want error for bad endpoint")
+	}
+}

@@ -71,6 +71,28 @@ func (r *Repo) UpdateStatus(_ context.Context, id string, expectedVersion int, t
 	return c, nil
 }
 
+// Classify implements cases.Repository.
+func (r *Repo) Classify(_ context.Context, id string, expectedVersion int, category string, at time.Time) (cases.Case, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.cases[id]
+	if !ok {
+		return cases.Case{}, cases.ErrNotFound
+	}
+	if c.Version != expectedVersion {
+		return cases.Case{}, cases.ErrConflict
+	}
+	if !cases.CanTransition(c.Status, cases.StatusClassified) {
+		return cases.Case{}, cases.ErrInvalidTransition
+	}
+	c.Status = cases.StatusClassified
+	c.Category = category
+	c.UpdatedAt = at.UTC()
+	c.Version++
+	r.cases[id] = c
+	return c, nil
+}
+
 // AppendHistory implements cases.Repository.
 func (r *Repo) AppendHistory(_ context.Context, e cases.HistoryEntry) error {
 	if err := e.Validate(); err != nil {

@@ -186,3 +186,20 @@ func TestDeterministicID(t *testing.T) {
 		t.Fatal("collision across inputs")
 	}
 }
+
+func TestDeterministicEntryID(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	a := DeterministicEntryID(at, "case1", "classified")
+	if a != DeterministicEntryID(at, "case1", "classified") {
+		t.Fatal("not deterministic")
+	}
+	if len(a) != IDLen || !validID(a) {
+		t.Fatalf("bad id %q", a)
+	}
+	if a == DeterministicEntryID(at, "case1", "status_changed") || a == DeterministicEntryID(at, "case2", "classified") {
+		t.Fatal("collision across kind or case")
+	}
+	if later := DeterministicEntryID(at.Add(time.Second), "case1", "classified"); later <= a {
+		t.Fatal("not time sortable")
+	}
+}

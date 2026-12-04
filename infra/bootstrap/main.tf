@@ -78,6 +78,17 @@ data "aws_iam_policy_document" "deploy" {
     resources = [format("${local.arn_prefix}:function:%s", "lambda", local.name_pattern)]
   }
 
+  # Event source mappings have their own ARN (a random UUID), not the function name.
+  statement {
+    sid = "LambdaEventSourceMappings"
+    actions = [
+      "lambda:CreateEventSourceMapping", "lambda:UpdateEventSourceMapping", "lambda:DeleteEventSourceMapping",
+      "lambda:GetEventSourceMapping", "lambda:TagResource", "lambda:UntagResource",
+      "lambda:ListTags",
+    ]
+    resources = [format("${local.arn_prefix}:event-source-mapping:*", "lambda")]
+  }
+
   statement {
     sid = "LogGroups"
     actions = [
