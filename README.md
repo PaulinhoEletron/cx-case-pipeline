@@ -29,3 +29,9 @@ docker build -t cx-case-pipeline-api .   # optional: run the API locally in a co
 ```
 
 `cmd/api` serves API Gateway HTTP API (payload v2) events when `AWS_LAMBDA_RUNTIME_API` is set and runs a plain HTTP server otherwise.
+
+## Custom domain
+
+The domain `cases.paulofsantos.com` lives in Cloudflare, not Route 53. After the first deploy, run `make outputs`
+and add the `acm_validation_records` CNAME in Cloudflare DNS as **DNS only** (grey cloud) so ACM can validate the
+certificate. The deploy does not wait for it.

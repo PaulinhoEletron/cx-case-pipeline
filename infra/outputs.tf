@@ -17,3 +17,14 @@ output "table_name" {
 output "queue_url" {
   value = module.queue.url
 }
+
+output "acm_validation_records" {
+  description = "CNAME records to add in Cloudflare (DNS only) to validate the certificate."
+  value = [
+    for o in aws_acm_certificate.domain.domain_validation_options : {
+      name  = o.resource_record_name
+      type  = o.resource_record_type
+      value = o.resource_record_value
+    }
+  ]
+}

@@ -60,3 +60,15 @@ module "budget" {
   alert_email           = var.alert_email
   create_account_budget = var.create_account_budget
 }
+
+# Certificate for the custom domain. DNS is in Cloudflare, so validation is
+# manual: the owner adds the CNAME from `make outputs`. There is deliberately
+# no aws_acm_certificate_validation, so a deploy never waits on DNS.
+resource "aws_acm_certificate" "domain" {
+  domain_name       = var.domain_name
+  validation_method = "DNS"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}

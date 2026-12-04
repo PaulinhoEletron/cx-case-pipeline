@@ -31,3 +31,9 @@ variable "bedrock_model_id" {
   default     = "amazon.nova-micro-v1:0"
   description = "Bedrock foundation model the worker may invoke (exact ARN in its IAM policy)."
 }
+
+variable "domain_name" {
+  description = "Public hostname served through Cloudflare (DNS lives in Cloudflare, not Route 53)."
+  type        = string
+  default     = "cases.paulofsantos.com"
+}
