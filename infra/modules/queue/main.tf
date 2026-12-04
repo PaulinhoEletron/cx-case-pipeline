@@ -10,7 +10,7 @@ resource "aws_sqs_queue" "dlq" {
 
 resource "aws_sqs_queue" "this" {
   name                       = var.name
-  visibility_timeout_seconds = 60
+  visibility_timeout_seconds = 180
   sqs_managed_sse_enabled    = true
 
   redrive_policy = jsonencode({

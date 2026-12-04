@@ -18,7 +18,7 @@ TF := terraform -chdir=infra
 TFB := terraform -chdir=infra/bootstrap
 WEBHOOK_SECRET_PARAM := /cx-case-pipeline/webhook-secret
 
-.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample tf-init tf-fmt tf-validate plan cost-check webhook-secret bootstrap-init bootstrap-plan bootstrap-apply
+.PHONY: help fmt fmt-fix lint test test-integration build vuln dev down clean webhook-sample worker tf-init tf-fmt tf-validate plan cost-check webhook-secret bootstrap-init bootstrap-plan bootstrap-apply
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -47,6 +47,10 @@ dev: ## Start the compose stack and run the API locally
 
 down: ## Stop the compose stack and remove volumes
 	docker compose down -v
+
+worker: ## Run the local queue worker against the compose stack (after `make dev` or `docker compose up`)
+	@envfile=.env; [ -f $$envfile ] || envfile=.env.example; \
+	set -a; . ./$$envfile; set +a; go run ./cmd/localsetup && go run ./cmd/worker
 
 webhook-sample: ## Send a signed sample webhook to the local API (needs `make dev` running)
 	@envfile=.env; [ -f $$envfile ] || envfile=.env.example; \

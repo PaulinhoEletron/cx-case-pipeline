@@ -1,42 +1,283 @@
 package worker
 
 import (
-	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-lambda-go/events"
+
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/cases"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/classify"
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/store/memory"
 )
+
+var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+type stubClassifier struct {
+	res   classify.Result
+	err   error
+	calls int
+}
+
+func (s *stubClassifier) Classify(context.Context, classify.Input) (classify.Result, error) {
+	s.calls++
+	return s.res, s.err
+}
+
+type blockingClassifier struct{}
+
+func (blockingClassifier) Classify(ctx context.Context, _ classify.Input) (classify.Result, error) {
+	<-ctx.Done()
+	return classify.Result{}, ctx.Err()
+}
+
+// flakyRepo wraps a repository and fails selected calls.
+type flakyRepo struct {
+	cases.Repository
+	getErr      error
+	classifyErr error
+	appendErr   error
+	// beforeClassify runs once before Classify, to simulate a concurrent writer.
+	beforeClassify func()
+}
+
+func (f *flakyRepo) Get(ctx context.Context, id string) (cases.Case, error) {
+	if f.getErr != nil {
+		return cases.Case{}, f.getErr
+	}
+	return f.Repository.Get(ctx, id)
+}
+
+func (f *flakyRepo) AppendHistory(ctx context.Context, e cases.HistoryEntry) error {
+	if f.appendErr != nil {
+		return f.appendErr
+	}
+	return f.Repository.AppendHistory(ctx, e)
+}
+
+func (f *flakyRepo) Classify(ctx context.Context, id string, v int, cat string, at time.Time) (cases.Case, error) {
+	if f.beforeClassify != nil {
+		f.beforeClassify()
+		f.beforeClassify = nil
+	}
+	if f.classifyErr != nil {
+		return cases.Case{}, f.classifyErr
+	}
+	return f.Repository.Classify(ctx, id, v, cat, at)
+}
+
+func newCase(t *testing.T, repo cases.Repository) cases.Case {
+	t.Helper()
+	c, err := cases.New(cases.NewInput{Source: cases.SourceForm, Subject: "Refund", Body: "Please refund ORD-1"},
+		func() time.Time { return t0 }, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func msg(id, body string) events.SQSMessage { return events.SQSMessage{MessageId: id, Body: body} }
+
+func caseMsg(id, caseID string) events.SQSMessage {
+	return msg(id, fmt.Sprintf(`{"case_id":%q}`, caseID))
+}
+
+func okResult() classify.Result {
+	return classify.Result{Category: classify.CategoryBilling, Urgency: classify.UrgencyMedium, Confidence: 0.85, OrderID: "ORD-1"}
+}
+
+func failedIDs(r events.SQSEventResponse) []string {
+	ids := []string{}
+	for _, f := range r.BatchItemFailures {
+		ids = append(ids, f.ItemIdentifier)
+	}
+	return ids
+}
 
 func TestHandle(t *testing.T) {
 	tests := []struct {
-		name string
-		ids  []string
+		name       string
+		classifier classify.Classifier
+		repoWrap   func(*memory.Repo, cases.Case) cases.Repository
+		preset     func(t *testing.T, r *memory.Repo, c cases.Case)
+		body       func(c cases.Case) string // default: the case message
+		wantFailed bool
+		wantStatus cases.Status
+		wantCat    string
+		wantHist   []string // history kinds
+		wantCalls  int
 	}{
-		{"empty batch", nil},
-		{"two messages", []string{"m1", "m2"}},
+		{
+			name: "success", classifier: &stubClassifier{res: okResult()},
+			wantStatus: cases.StatusClassified, wantCat: "billing", wantHist: []string{cases.KindClassified}, wantCalls: 1,
+		},
+		{
+			name: "already classified is skipped", classifier: &stubClassifier{res: okResult()},
+			preset: func(t *testing.T, r *memory.Repo, c cases.Case) {
+				if _, err := r.Classify(t.Context(), c.ID, 1, "order", t0); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantStatus: cases.StatusClassified, wantCat: "order", wantCalls: 0,
+		},
+		{
+			name: "invalid output goes to human queue", classifier: &stubClassifier{err: fmt.Errorf("%w: bad", classify.ErrInvalidOutput)},
+			wantStatus: cases.StatusHumanQueue, wantHist: []string{cases.KindStatusChanged}, wantCalls: 1,
+		},
+		{
+			name: "transient error is a batch failure", classifier: &stubClassifier{err: errors.New("throttled")},
+			wantFailed: true, wantStatus: cases.StatusReceived, wantCalls: 1,
+		},
+		{
+			name: "timeout is a batch failure", classifier: blockingClassifier{},
+			wantFailed: true, wantStatus: cases.StatusReceived, wantCalls: -1,
+		},
+		{
+			name: "bad body is dropped", classifier: &stubClassifier{res: okResult()},
+			body:       func(cases.Case) string { return `not json` },
+			wantStatus: cases.StatusReceived,
+		},
+		{
+			name: "empty case id is dropped", classifier: &stubClassifier{res: okResult()},
+			body:       func(cases.Case) string { return `{"case_id":""}` },
+			wantStatus: cases.StatusReceived,
+		},
+		{
+			name: "missing case is dropped", classifier: &stubClassifier{res: okResult()},
+			body:       func(cases.Case) string { return `{"case_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}` },
+			wantStatus: cases.StatusReceived,
+		},
+		{
+			name: "store read error is a batch failure", classifier: &stubClassifier{res: okResult()},
+			repoWrap: func(r *memory.Repo, _ cases.Case) cases.Repository {
+				return &flakyRepo{Repository: r, getErr: errors.New("dynamo down")}
+			},
+			wantFailed: true, wantStatus: cases.StatusReceived,
+		},
+		{
+			name: "history write error is a batch failure", classifier: &stubClassifier{res: okResult()},
+			repoWrap: func(r *memory.Repo, _ cases.Case) cases.Repository {
+				return &flakyRepo{Repository: r, appendErr: errors.New("dynamo down")}
+			},
+			wantFailed: true, wantStatus: cases.StatusReceived, wantCalls: 1,
+		},
+		{
+			name: "conflict because another delivery classified it", classifier: &stubClassifier{res: okResult()},
+			repoWrap: func(r *memory.Repo, c cases.Case) cases.Repository {
+				return &flakyRepo{Repository: r, beforeClassify: func() {
+					_, _ = r.Classify(context.Background(), c.ID, 1, "billing", t0)
+				}}
+			},
+			wantStatus: cases.StatusClassified, wantCat: "billing", wantHist: []string{cases.KindClassified}, wantCalls: 1,
+		},
+		{
+			name: "conflict while still received is retried", classifier: &stubClassifier{res: okResult()},
+			repoWrap: func(r *memory.Repo, _ cases.Case) cases.Repository {
+				return &flakyRepo{Repository: r, classifyErr: cases.ErrConflict}
+			},
+			wantFailed: true, wantStatus: cases.StatusReceived, wantHist: []string{cases.KindClassified}, wantCalls: 1,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			h := &Handler{Logger: slog.New(slog.NewJSONHandler(&buf, nil))}
-			var ev events.SQSEvent
-			for _, id := range tc.ids {
-				ev.Records = append(ev.Records, events.SQSMessage{MessageId: id})
+			mem := memory.New()
+			c := newCase(t, mem)
+			if tc.preset != nil {
+				tc.preset(t, mem, c)
 			}
-			resp, err := h.Handle(t.Context(), ev)
+			var repo cases.Repository = mem
+			if tc.repoWrap != nil {
+				repo = tc.repoWrap(mem, c)
+			}
+			body := fmt.Sprintf(`{"case_id":%q}`, c.ID)
+			if tc.body != nil {
+				body = tc.body(c)
+			}
+			h := &Handler{
+				Repo: repo, Classifier: tc.classifier, Now: func() time.Time { return t0.Add(time.Minute) },
+				Timeout: 20 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			}
+			resp, err := h.Handle(t.Context(), events.SQSEvent{Records: []events.SQSMessage{msg("m1", body)}})
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("Handle returned error: %v", err)
 			}
-			if resp.BatchItemFailures == nil || len(resp.BatchItemFailures) != 0 {
-				t.Fatalf("failures: %#v", resp.BatchItemFailures)
+			if got := len(resp.BatchItemFailures) == 1; got != tc.wantFailed {
+				t.Fatalf("failed = %v, want %v (%v)", got, tc.wantFailed, failedIDs(resp))
 			}
-			for _, id := range tc.ids {
-				if !strings.Contains(buf.String(), `"message_id":"`+id+`"`) {
-					t.Fatalf("id %s not logged: %s", id, buf.String())
-				}
+			got, _ := mem.Get(t.Context(), c.ID)
+			if got.Status != tc.wantStatus || got.Category != tc.wantCat {
+				t.Fatalf("case = %s/%q, want %s/%q", got.Status, got.Category, tc.wantStatus, tc.wantCat)
+			}
+			hist, _ := mem.ListHistory(t.Context(), c.ID)
+			kinds := []string{}
+			for _, e := range hist {
+				kinds = append(kinds, e.Kind)
+			}
+			if fmt.Sprint(kinds) != fmt.Sprint(append([]string{}, tc.wantHist...)) {
+				t.Fatalf("history = %v, want %v", kinds, tc.wantHist)
+			}
+			if sc, ok := tc.classifier.(*stubClassifier); ok && tc.wantCalls >= 0 && sc.calls != tc.wantCalls {
+				t.Fatalf("classifier calls = %d, want %d", sc.calls, tc.wantCalls)
 			}
 		})
+	}
+}
+
+func TestHandleClassifiedEntryData(t *testing.T) {
+	mem := memory.New()
+	c := newCase(t, mem)
+	h := &Handler{Repo: mem, Classifier: &stubClassifier{res: okResult()}, Now: func() time.Time { return t0 },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := h.Handle(t.Context(), events.SQSEvent{Records: []events.SQSMessage{caseMsg("m1", c.ID)}}); err != nil {
+		t.Fatal(err)
+	}
+	hist, _ := mem.ListHistory(t.Context(), c.ID)
+	if len(hist) != 1 {
+		t.Fatalf("history = %+v", hist)
+	}
+	e := hist[0]
+	if e.Kind != cases.KindClassified || e.Actor != cases.ActorAI ||
+		e.Data["category"] != "billing" || e.Data["urgency"] != "medium" || e.Data["confidence"] != "0.85" ||
+		e.Data["order_id"] != "ORD-1" || e.Data["account_id"] != "" {
+		t.Fatalf("entry = %+v", e)
+	}
+}
+
+func TestHandleDuplicateDeliveryAndMixedBatch(t *testing.T) {
+	mem := memory.New()
+	a, b := newCase(t, mem), newCase(t, mem)
+	cl := &stubClassifier{res: okResult()}
+	h := &Handler{Repo: mem, Classifier: cl, Now: func() time.Time { return t0 },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ev := events.SQSEvent{Records: []events.SQSMessage{
+		caseMsg("m1", a.ID), caseMsg("m2", a.ID), msg("m3", "garbage"), caseMsg("m4", b.ID),
+	}}
+	resp, err := h.Handle(t.Context(), ev)
+	if err != nil || len(resp.BatchItemFailures) != 0 {
+		t.Fatalf("resp = %+v, err = %v", resp, err)
+	}
+	if cl.calls != 2 {
+		t.Fatalf("classifier calls = %d, want 2 (duplicate skipped)", cl.calls)
+	}
+	hist, _ := mem.ListHistory(t.Context(), a.ID)
+	if len(hist) != 1 {
+		t.Fatalf("history entries = %d, want 1", len(hist))
+	}
+}
+
+func TestHandleEmptyBatch(t *testing.T) {
+	h := &Handler{Repo: memory.New(), Classifier: &stubClassifier{}}
+	resp, err := h.Handle(t.Context(), events.SQSEvent{})
+	if err != nil || resp.BatchItemFailures == nil || len(resp.BatchItemFailures) != 0 {
+		t.Fatalf("resp = %#v, err = %v", resp, err)
 	}
 }

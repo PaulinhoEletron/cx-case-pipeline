@@ -1,6 +1,7 @@
 package cases
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -35,6 +36,19 @@ func DeterministicID(source Source, ref string) string {
 	var b [16]byte
 	copy(b[:], h[:16])
 	return encode(b)
+}
+
+// DeterministicEntryID returns a time-sortable history entry ID that is the
+// same for the same (at, caseID, kind): the timestamp comes from at and the
+// random part from a hash. A retried writer therefore hits ErrAlreadyExists
+// instead of adding a second entry.
+func DeterministicEntryID(at time.Time, caseID, kind string) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:%s", len(caseID), caseID, kind)))
+	id, err := NewID(at, bytes.NewReader(h[:10]))
+	if err != nil { // unreachable: the reader always holds 10 bytes
+		panic(err)
+	}
+	return id
 }
 
 func encode(b [16]byte) string {

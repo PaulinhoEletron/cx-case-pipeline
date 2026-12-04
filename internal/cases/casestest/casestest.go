@@ -145,6 +145,45 @@ func RunRepositoryTests(t *testing.T, newRepo func(t *testing.T) cases.Repositor
 		}
 	})
 
+	run("classify sets category and status", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		_ = r.Create(ctx, c)
+		at := base.Add(time.Minute)
+		got, err := r.Classify(ctx, c.ID, 1, "billing", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != cases.StatusClassified || got.Category != "billing" || got.Version != 2 || !got.UpdatedAt.Equal(at) {
+			t.Fatalf("got %+v", got)
+		}
+		again, _ := r.Get(ctx, c.ID)
+		if again.Status != cases.StatusClassified || again.Category != "billing" || again.Version != 2 {
+			t.Fatalf("stored %+v", again)
+		}
+	})
+
+	run("classify stale version, wrong status, missing", func(t *testing.T, r cases.Repository) {
+		c := newCase(t)
+		_ = r.Create(ctx, c)
+		if _, err := r.Classify(ctx, c.ID, 7, "billing", base); !errors.Is(err, cases.ErrConflict) {
+			t.Fatalf("stale: err = %v", err)
+		}
+		if _, err := r.Classify(ctx, c.ID, 1, "billing", base); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Classify(ctx, c.ID, 2, "order", base); !errors.Is(err, cases.ErrInvalidTransition) {
+			t.Fatalf("twice: err = %v", err)
+		}
+		got, _ := r.Get(ctx, c.ID)
+		if got.Category != "billing" || got.Version != 2 {
+			t.Fatalf("case changed: %+v", got)
+		}
+		id, _ := cases.NewID(base, rand.Reader)
+		if _, err := r.Classify(ctx, id, 1, "billing", base); !errors.Is(err, cases.ErrNotFound) {
+			t.Fatalf("missing: err = %v", err)
+		}
+	})
+
 	run("full lifecycle", func(t *testing.T, r cases.Repository) {
 		c := newCase(t)
 		_ = r.Create(ctx, c)

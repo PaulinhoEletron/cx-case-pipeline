@@ -150,6 +150,17 @@ func (r *Repo) Get(ctx context.Context, id string) (cases.Case, error) {
 
 // UpdateStatus implements cases.Repository.
 func (r *Repo) UpdateStatus(ctx context.Context, id string, expectedVersion int, to cases.Status, at time.Time) (cases.Case, error) {
+	return r.update(ctx, id, expectedVersion, to, nil, at)
+}
+
+// Classify implements cases.Repository.
+func (r *Repo) Classify(ctx context.Context, id string, expectedVersion int, category string, at time.Time) (cases.Case, error) {
+	return r.update(ctx, id, expectedVersion, cases.StatusClassified, &category, at)
+}
+
+// update checks version and transition, then writes the new status (and the
+// category when given) under a version condition.
+func (r *Repo) update(ctx context.Context, id string, expectedVersion int, to cases.Status, category *string, at time.Time) (cases.Case, error) {
 	cur, err := r.Get(ctx, id)
 	if err != nil {
 		return cases.Case{}, err
@@ -160,22 +171,28 @@ func (r *Repo) UpdateStatus(ctx context.Context, id string, expectedVersion int,
 	if !cases.CanTransition(cur.Status, to) {
 		return cases.Case{}, cases.ErrInvalidTransition
 	}
+	expr := "SET #s = :to, updated_at = :at, #v = :next"
+	values := map[string]types.AttributeValue{
+		":expected": &types.AttributeValueMemberN{Value: fmt.Sprint(expectedVersion)},
+		":next":     &types.AttributeValueMemberN{Value: fmt.Sprint(expectedVersion + 1)},
+		":from":     &types.AttributeValueMemberS{Value: string(cur.Status)},
+		":to":       &types.AttributeValueMemberS{Value: string(to)},
+		":at":       &types.AttributeValueMemberS{Value: at.UTC().Format(time.RFC3339Nano)},
+	}
+	if category != nil {
+		expr += ", category = :cat"
+		values[":cat"] = &types.AttributeValueMemberS{Value: *category}
+	}
 	out, err := r.api.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:           aws.String(r.table),
 		Key:                 strKey(id, skMeta),
 		ConditionExpression: aws.String("#v = :expected AND #s = :from"),
-		UpdateExpression:    aws.String("SET #s = :to, updated_at = :at, #v = :next"),
+		UpdateExpression:    aws.String(expr),
 		ExpressionAttributeNames: map[string]string{
 			"#s": "status", "#v": "version",
 		},
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":expected": &types.AttributeValueMemberN{Value: fmt.Sprint(expectedVersion)},
-			":next":     &types.AttributeValueMemberN{Value: fmt.Sprint(expectedVersion + 1)},
-			":from":     &types.AttributeValueMemberS{Value: string(cur.Status)},
-			":to":       &types.AttributeValueMemberS{Value: string(to)},
-			":at":       &types.AttributeValueMemberS{Value: at.UTC().Format(time.RFC3339Nano)},
-		},
-		ReturnValues: types.ReturnValueAllNew,
+		ExpressionAttributeValues: values,
+		ReturnValues:              types.ReturnValueAllNew,
 	})
 	if isConditionFailed(err) {
 		return cases.Case{}, cases.ErrConflict
