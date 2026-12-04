@@ -18,21 +18,32 @@ type SecretGetter interface {
 // secretFetchTimeout bounds the cold-start SSM call.
 const secretFetchTimeout = 3 * time.Second
 
-// ResolveSecret returns cfg with WebhookSecret filled in from the SSM
-// parameter when it was not provided directly. The value is never logged.
+// ResolveSecret returns cfg with WebhookSecret and OriginAuth filled in from
+// their SSM parameters when they were not provided directly. Values are never
+// logged.
 func ResolveSecret(ctx context.Context, cfg Config, g SecretGetter) (Config, error) {
-	if cfg.WebhookSecret != "" || cfg.WebhookSecretParam == "" {
-		return cfg, nil
+	var err error
+	if cfg.WebhookSecret, err = resolveOne(ctx, g, "webhook secret", cfg.WebhookSecret, cfg.WebhookSecretParam); err != nil {
+		return cfg, err
+	}
+	if cfg.OriginAuth, err = resolveOne(ctx, g, "origin auth secret", cfg.OriginAuth, cfg.OriginAuthParam); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func resolveOne(ctx context.Context, g SecretGetter, what, value, param string) (string, error) {
+	if value != "" || param == "" {
+		return value, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, secretFetchTimeout)
 	defer cancel()
-	v, err := g.GetSecret(ctx, cfg.WebhookSecretParam)
+	v, err := g.GetSecret(ctx, param)
 	if err != nil {
-		return cfg, fmt.Errorf("fetch webhook secret %q: %w", cfg.WebhookSecretParam, err)
+		return "", fmt.Errorf("fetch %s %q: %w", what, param, err)
 	}
 	if len(v) < MinWebhookSecretLen {
-		return cfg, fmt.Errorf("webhook secret %q must be at least %d bytes", cfg.WebhookSecretParam, MinWebhookSecretLen)
+		return "", fmt.Errorf("%s %q must be at least %d bytes", what, param, MinWebhookSecretLen)
 	}
-	cfg.WebhookSecret = v
-	return cfg, nil
+	return v, nil
 }

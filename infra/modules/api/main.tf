@@ -30,6 +30,14 @@ variable "webhook_secret_arn" {
   type = string
 }
 
+variable "origin_auth_param" {
+  type = string
+}
+
+variable "origin_auth_arn" {
+  type = string
+}
+
 # null = unset. New accounts with a quota of 10 cannot reserve; set 2-5 once the
 # quota is raised.
 variable "reserved_concurrency" {
@@ -83,7 +91,7 @@ data "aws_iam_policy_document" "api" {
 
   statement {
     actions   = ["ssm:GetParameter"]
-    resources = [var.webhook_secret_arn]
+    resources = [var.webhook_secret_arn, var.origin_auth_arn]
   }
 }
 
@@ -113,6 +121,7 @@ resource "aws_lambda_function" "api" {
       CASES_TABLE          = var.table_name
       SQS_QUEUE_NAME       = var.queue_name
       WEBHOOK_SECRET_PARAM = var.webhook_secret_param
+      ORIGIN_AUTH_PARAM    = var.origin_auth_param
     }
   }
 
@@ -170,4 +179,12 @@ output "api_id" {
 
 output "function_name" {
   value = aws_lambda_function.api.function_name
+}
+
+output "execution_arn" {
+  value = aws_apigatewayv2_api.this.execution_arn
+}
+
+output "stage_id" {
+  value = aws_apigatewayv2_stage.default.id
 }

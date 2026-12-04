@@ -1,5 +1,5 @@
 // Command webhooksign sends a signed sample webhook to the local API.
-// It reads WEBHOOK_SECRET from the environment and is for local use only.
+// It reads WEBHOOK_SECRET and ORIGIN_AUTH from the environment and is for local use only.
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/PaulinhoEletron/cx-case-pipeline/internal/httpapi"
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/intake"
 )
 
@@ -19,6 +20,11 @@ func main() {
 	secret := os.Getenv("WEBHOOK_SECRET")
 	if secret == "" {
 		fmt.Fprintln(os.Stderr, "webhooksign: WEBHOOK_SECRET is empty")
+		os.Exit(1)
+	}
+	origin := os.Getenv("ORIGIN_AUTH")
+	if origin == "" {
+		fmt.Fprintln(os.Stderr, "webhooksign: ORIGIN_AUTH is empty")
 		os.Exit(1)
 	}
 	url, ref := "http://localhost:8080/v1/webhooks/cases", "sample-1"
@@ -33,6 +39,7 @@ func main() {
 		os.Exit(1)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(httpapi.HeaderOriginAuth, origin)
 	req.Header.Set(intake.HeaderTimestamp, ts)
 	req.Header.Set(intake.HeaderSignature, intake.Sign([]byte(secret), ts, body))
 	client := &http.Client{Timeout: 10 * time.Second}
