@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+var modelIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{3,200}$`)
+
 var tableNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,255}$`)
 
 // Config holds the runtime settings of the API.
@@ -29,6 +31,12 @@ type Config struct {
 	// FormRateLimit submissions are allowed per visitor per FormRateWindow.
 	FormRateLimit  int
 	FormRateWindow time.Duration
+
+	// Worker only: classifier provider and daily denial-of-wallet caps.
+	LLMProvider         string // "fake" | "bedrock"
+	BedrockModelID      string
+	LLMDailyLimit       int
+	LLMSourceDailyLimit int
 }
 
 // MinWebhookSecretLen is the minimum length of WEBHOOK_SECRET in bytes.
@@ -77,15 +85,33 @@ func LoadWorker(getenv func(string) string) (Config, error) {
 		}
 		return def
 	}
-	c := Config{
-		HTTPAddr:         ":8080",
-		Region:           get("AWS_REGION", "us-east-1"),
-		DynamoDBEndpoint: get("DYNAMODB_ENDPOINT", ""),
-		SQSEndpoint:      get("SQS_ENDPOINT", ""),
-		SQSQueueName:     get("SQS_QUEUE_NAME", "cases"),
-		CasesTable:       get("CASES_TABLE", "cx-cases"),
+	var errs []error
+	positive := func(key, def string) int {
+		n, err := strconv.Atoi(get(key, def))
+		if err != nil || n < 1 {
+			errs = append(errs, fmt.Errorf("%s must be an integer >= 1", key))
+		}
+		return n
 	}
-	return c, c.validate()
+	c := Config{
+		LLMProvider:         get("LLM_PROVIDER", "fake"),
+		BedrockModelID:      get("BEDROCK_MODEL_ID", "amazon.nova-micro-v1:0"),
+		LLMDailyLimit:       positive("LLM_DAILY_LIMIT", "200"),
+		LLMSourceDailyLimit: positive("LLM_SOURCE_DAILY_LIMIT", "100"),
+		HTTPAddr:            ":8080",
+		Region:              get("AWS_REGION", "us-east-1"),
+		DynamoDBEndpoint:    get("DYNAMODB_ENDPOINT", ""),
+		SQSEndpoint:         get("SQS_ENDPOINT", ""),
+		SQSQueueName:        get("SQS_QUEUE_NAME", "cases"),
+		CasesTable:          get("CASES_TABLE", "cx-cases"),
+	}
+	if c.LLMProvider != "fake" && c.LLMProvider != "bedrock" {
+		errs = append(errs, fmt.Errorf("LLM_PROVIDER %q must be fake or bedrock", c.LLMProvider))
+	}
+	if !modelIDRe.MatchString(c.BedrockModelID) {
+		errs = append(errs, fmt.Errorf("BEDROCK_MODEL_ID %q is invalid", c.BedrockModelID))
+	}
+	return c, errors.Join(append(errs, c.validate())...)
 }
 
 func (c Config) validate() error {

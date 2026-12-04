@@ -25,3 +25,9 @@ variable "reserved_concurrency" {
   type    = number
   default = null
 }
+
+variable "bedrock_model_id" {
+  type        = string
+  default     = "amazon.nova-micro-v1:0"
+  description = "Bedrock foundation model the worker may invoke (exact ARN in its IAM policy)."
+}

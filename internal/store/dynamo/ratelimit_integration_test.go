@@ -63,3 +63,28 @@ func TestLimiterNewWindow(t *testing.T) {
 		t.Fatal("next window denied")
 	}
 }
+
+// A 24 h window is the daily LLM quota used by the worker.
+func TestDailyQuotaConcurrent(t *testing.T) {
+	db := client(t)
+	table := tempTable(t, db)
+	l := NewLimiter(db, table, 3, 24*time.Hour)
+	ctx := context.Background()
+	var allowed atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, _, err := l.Allow(ctx, "llm:global"); err != nil {
+				t.Error(err)
+			} else if ok {
+				allowed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if allowed.Load() != 3 {
+		t.Fatalf("allowed %d, want 3", allowed.Load())
+	}
+}

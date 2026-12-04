@@ -50,6 +50,8 @@ module "worker" {
   queue_name           = module.queue.name
   queue_arn            = module.queue.arn
   reserved_concurrency = var.reserved_concurrency
+  region               = var.region
+  bedrock_model_id     = var.bedrock_model_id
 }
 
 module "budget" {

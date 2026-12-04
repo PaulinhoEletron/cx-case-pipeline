@@ -75,3 +75,15 @@ func TestLoadWorker(t *testing.T) {
 		t.Fatal("want error for bad endpoint")
 	}
 }
+
+func TestLoadWorkerLLM(t *testing.T) {
+	c, err := LoadWorker(func(string) string { return "" })
+	if err != nil || c.LLMProvider != "fake" || c.LLMDailyLimit != 200 || c.LLMSourceDailyLimit != 100 || c.BedrockModelID != "amazon.nova-micro-v1:0" {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	for _, env := range []map[string]string{{"LLM_PROVIDER": "gpt"}, {"LLM_DAILY_LIMIT": "0"}, {"LLM_SOURCE_DAILY_LIMIT": "x"}, {"BEDROCK_MODEL_ID": "a b"}} {
+		if _, err := LoadWorker(func(k string) string { return env[k] }); err == nil {
+			t.Errorf("%v accepted", env)
+		}
+	}
+}

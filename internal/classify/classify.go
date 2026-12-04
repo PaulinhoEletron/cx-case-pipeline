@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"strings"
 
 	"github.com/PaulinhoEletron/cx-case-pipeline/internal/cases"
 )
@@ -20,6 +21,13 @@ const MaxOutputBytes = 4 << 10
 
 // ErrInvalidOutput wraps every error caused by unusable classifier output.
 var ErrInvalidOutput = errors.New("invalid classifier output")
+
+// ErrQuotaExceeded means a daily LLM call quota is used up. The case needs a human.
+var ErrQuotaExceeded = errors.New("classifier quota exceeded")
+
+// ErrUnavailable means the classifier failed in a way retrying will not fix
+// (bad credentials, unknown model, rejected request). The case needs a human.
+var ErrUnavailable = errors.New("classifier unavailable")
 
 // Category is the closed set of case categories.
 type Category string
@@ -68,6 +76,17 @@ type Classifier interface {
 }
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// ParseModelText is ParseResult for raw model text: it tolerates surrounding
+// whitespace and a single ```json fence, nothing else.
+func ParseModelText(text string) (Result, error) {
+	t := strings.TrimSpace(text)
+	if strings.HasPrefix(t, "```") && strings.HasSuffix(t, "```") && len(t) >= 6 {
+		t = strings.TrimSuffix(strings.TrimPrefix(t, "```"), "```")
+		t = strings.TrimSpace(strings.TrimPrefix(t, "json"))
+	}
+	return ParseResult([]byte(t))
+}
 
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidOutput, fmt.Sprintf(format, args...))

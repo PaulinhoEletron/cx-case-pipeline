@@ -19,13 +19,20 @@ import (
 // DefaultClassifyTimeout bounds one classifier call.
 const DefaultClassifyTimeout = 10 * time.Second
 
+// DefaultMaxReceiveCount matches maxReceiveCount of the queue's redrive policy.
+const DefaultMaxReceiveCount = 3
+
 // Handler classifies cases from SQS batches and reports per-message failures.
 type Handler struct {
 	Repo       cases.Repository
 	Classifier classify.Classifier
 	Now        cases.Clock   // defaults to time.Now
 	Timeout    time.Duration // per classifier call; defaults to DefaultClassifyTimeout
-	Logger     *slog.Logger
+	// MaxReceiveCount is the queue's maxReceiveCount; on the last delivery a
+	// transient classifier error sends the case to the human queue instead of
+	// leaving it in `received` once the message reaches the DLQ.
+	MaxReceiveCount int // defaults to DefaultMaxReceiveCount
+	Logger          *slog.Logger
 }
 
 type messageBody struct {
@@ -90,12 +97,18 @@ func (h *Handler) processMessage(ctx context.Context, logger *slog.Logger, m eve
 	switch {
 	case errors.Is(err, classify.ErrInvalidOutput):
 		logger.WarnContext(ctx, "classifier output invalid, moving case to human queue", "error", err.Error())
-		return h.finish(ctx, logger, c, cases.KindStatusChanged, cases.ActorSystem,
-			map[string]string{"reason": "classifier_invalid_output", "to": string(cases.StatusHumanQueue)},
-			func(version int) (cases.Case, error) {
-				return h.Repo.UpdateStatus(ctx, c.ID, version, cases.StatusHumanQueue, h.now())
-			})
+		return h.toHumanQueue(ctx, logger, c, "classifier_invalid_output")
+	case errors.Is(err, classify.ErrQuotaExceeded):
+		logger.WarnContext(ctx, "classifier quota exceeded, moving case to human queue")
+		return h.toHumanQueue(ctx, logger, c, "classifier_quota_exceeded")
+	case errors.Is(err, classify.ErrUnavailable):
+		logger.ErrorContext(ctx, "classifier unavailable, moving case to human queue", "error", err.Error())
+		return h.toHumanQueue(ctx, logger, c, "classifier_unavailable")
 	case err != nil:
+		if h.lastAttempt(m) {
+			logger.ErrorContext(ctx, "classifier failed on the last attempt, moving case to human queue", "error", err.Error())
+			return h.toHumanQueue(ctx, logger, c, "classifier_retries_exhausted")
+		}
 		return fmt.Errorf("classify: %w", err)
 	}
 
@@ -113,6 +126,23 @@ func (h *Handler) processMessage(ctx context.Context, logger *slog.Logger, m eve
 	return h.finish(ctx, logger, c, cases.KindClassified, cases.ActorAI, data,
 		func(version int) (cases.Case, error) {
 			return h.Repo.Classify(ctx, c.ID, version, string(res.Category), h.now())
+		})
+}
+
+func (h *Handler) lastAttempt(m events.SQSMessage) bool {
+	limit := h.MaxReceiveCount
+	if limit <= 0 {
+		limit = DefaultMaxReceiveCount
+	}
+	n, err := strconv.Atoi(m.Attributes["ApproximateReceiveCount"])
+	return err == nil && n >= limit
+}
+
+func (h *Handler) toHumanQueue(ctx context.Context, logger *slog.Logger, c cases.Case, reason string) error {
+	return h.finish(ctx, logger, c, cases.KindStatusChanged, cases.ActorSystem,
+		map[string]string{"reason": reason, "to": string(cases.StatusHumanQueue)},
+		func(version int) (cases.Case, error) {
+			return h.Repo.UpdateStatus(ctx, c.ID, version, cases.StatusHumanQueue, h.now())
 		})
 }
 

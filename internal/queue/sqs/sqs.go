@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
+	awssqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 )
 
 // API is the subset of the SQS client used here.
@@ -77,6 +78,9 @@ func (q *Queue) Receive(ctx context.Context, waitSeconds int32) ([]events.SQSMes
 		QueueUrl:            aws.String(url),
 		MaxNumberOfMessages: 10,
 		WaitTimeSeconds:     waitSeconds,
+		MessageSystemAttributeNames: []awssqstypes.MessageSystemAttributeName{
+			awssqstypes.MessageSystemAttributeNameApproximateReceiveCount,
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("receive messages: %w", err)
@@ -87,6 +91,7 @@ func (q *Queue) Receive(ctx context.Context, waitSeconds int32) ([]events.SQSMes
 			MessageId:     aws.ToString(m.MessageId),
 			ReceiptHandle: aws.ToString(m.ReceiptHandle),
 			Body:          aws.ToString(m.Body),
+			Attributes:    m.Attributes,
 		})
 	}
 	return msgs, nil
