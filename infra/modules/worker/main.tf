@@ -22,6 +22,14 @@ variable "queue_arn" {
   type = string
 }
 
+variable "region" {
+  type = string
+}
+
+variable "bedrock_model_id" {
+  type = string
+}
+
 # null = unset. New accounts with a quota of 10 cannot reserve; set 2-5 once the
 # quota is raised.
 variable "reserved_concurrency" {
@@ -75,6 +83,12 @@ data "aws_iam_policy_document" "worker" {
     ]
     resources = [var.table_arn]
   }
+
+  # Exactly one foundation model, no wildcard resource.
+  statement {
+    actions   = ["bedrock:InvokeModel"]
+    resources = ["arn:aws:bedrock:${var.region}::foundation-model/${var.bedrock_model_id}"]
+  }
 }
 
 resource "aws_iam_role_policy" "worker" {
@@ -100,8 +114,10 @@ resource "aws_lambda_function" "worker" {
 
   environment {
     variables = {
-      CASES_TABLE    = var.table_name
-      SQS_QUEUE_NAME = var.queue_name
+      CASES_TABLE      = var.table_name
+      SQS_QUEUE_NAME   = var.queue_name
+      LLM_PROVIDER     = "bedrock"
+      BEDROCK_MODEL_ID = var.bedrock_model_id
     }
   }
 

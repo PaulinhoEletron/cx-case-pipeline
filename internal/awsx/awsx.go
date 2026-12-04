@@ -7,6 +7,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 
@@ -17,6 +18,15 @@ import (
 type Clients struct {
 	DynamoDB *dynamodb.Client
 	SQS      *sqs.Client
+}
+
+// NewBedrock builds a Bedrock runtime client for the configured region.
+func NewBedrock(ctx context.Context, cfg config.Config) (*bedrockruntime.Client, error) {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.Region))
+	if err != nil {
+		return nil, fmt.Errorf("load aws config: %w", err)
+	}
+	return bedrockruntime.NewFromConfig(awsCfg), nil
 }
 
 // NewClients builds the clients, honouring local endpoint overrides.

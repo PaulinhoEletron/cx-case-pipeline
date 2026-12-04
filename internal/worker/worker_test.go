@@ -115,6 +115,8 @@ func TestHandle(t *testing.T) {
 		wantCat    string
 		wantHist   []string // history kinds
 		wantCalls  int
+		attempt    string // ApproximateReceiveCount
+		wantReason string
 	}{
 		{
 			name: "success", classifier: &stubClassifier{res: okResult()},
@@ -136,6 +138,22 @@ func TestHandle(t *testing.T) {
 		{
 			name: "transient error is a batch failure", classifier: &stubClassifier{err: errors.New("throttled")},
 			wantFailed: true, wantStatus: cases.StatusReceived, wantCalls: 1,
+		},
+		{
+			name: "quota exceeded goes to human queue", classifier: &stubClassifier{err: fmt.Errorf("%w: daily", classify.ErrQuotaExceeded)},
+			wantStatus: cases.StatusHumanQueue, wantHist: []string{cases.KindStatusChanged}, wantCalls: 1, wantReason: "classifier_quota_exceeded",
+		},
+		{
+			name: "unavailable goes to human queue", classifier: &stubClassifier{err: fmt.Errorf("%w: denied", classify.ErrUnavailable)},
+			wantStatus: cases.StatusHumanQueue, wantHist: []string{cases.KindStatusChanged}, wantCalls: 1, wantReason: "classifier_unavailable",
+		},
+		{
+			name: "transient error on a middle attempt is retried", classifier: &stubClassifier{err: errors.New("throttled")},
+			attempt: "2", wantFailed: true, wantStatus: cases.StatusReceived, wantCalls: 1,
+		},
+		{
+			name: "transient error on the last attempt goes to human queue", classifier: &stubClassifier{err: errors.New("throttled")},
+			attempt: "3", wantStatus: cases.StatusHumanQueue, wantHist: []string{cases.KindStatusChanged}, wantCalls: 1, wantReason: "classifier_retries_exhausted",
 		},
 		{
 			name: "timeout is a batch failure", classifier: blockingClassifier{},
@@ -206,7 +224,11 @@ func TestHandle(t *testing.T) {
 				Repo: repo, Classifier: tc.classifier, Now: func() time.Time { return t0.Add(time.Minute) },
 				Timeout: 20 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			}
-			resp, err := h.Handle(t.Context(), events.SQSEvent{Records: []events.SQSMessage{msg("m1", body)}})
+			m := msg("m1", body)
+			if tc.attempt != "" {
+				m.Attributes = map[string]string{"ApproximateReceiveCount": tc.attempt}
+			}
+			resp, err := h.Handle(t.Context(), events.SQSEvent{Records: []events.SQSMessage{m}})
 			if err != nil {
 				t.Fatalf("Handle returned error: %v", err)
 			}
@@ -224,6 +246,9 @@ func TestHandle(t *testing.T) {
 			}
 			if fmt.Sprint(kinds) != fmt.Sprint(append([]string{}, tc.wantHist...)) {
 				t.Fatalf("history = %v, want %v", kinds, tc.wantHist)
+			}
+			if tc.wantReason != "" && (len(hist) != 1 || hist[0].Data["reason"] != tc.wantReason) {
+				t.Fatalf("history = %+v, want reason %q", hist, tc.wantReason)
 			}
 			if sc, ok := tc.classifier.(*stubClassifier); ok && tc.wantCalls >= 0 && sc.calls != tc.wantCalls {
 				t.Fatalf("classifier calls = %d, want %d", sc.calls, tc.wantCalls)
